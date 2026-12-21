@@ -71,9 +71,8 @@ Historical CPU, memory, and total GPU power charts with date-range selectors, de
 ### Statistics & Cost Savings
 Token and request time-series graphs, estimated net savings (per-model API savings minus measured electricity cost), usage breakdowns by virtual model, endpoint, application, and real alias/model, plus p50/p95/p99 duration and TTFT latency percentiles.
 
-<p align="center">
-  <img width="1100" alt="routeLLM Statistics and Cost Savings" src="https://github.com/user-attachments/assets/b3da1c5e-ab01-4c6e-9cb9-86b7ff6492b4" />
-</p>
+<img width="1264" height="1267" alt="image" src="https://github.com/user-attachments/assets/5f9efd62-2327-42ce-a289-894c099ff03e" />
+
 
 ### Apps & Keys
 Create apps with scoped model allowlists, optional existing API keys, RPM/TPM/daily token limits, and expiry dates. Includes instant search and per-key admin reveal, copy, revoke, and delete controls — all keys are hashed for auth and encrypted at rest.
