@@ -50,9 +50,18 @@ type RequestFacts struct {
 	AppName      string
 	Now          time.Time // optional; defaults to time.Now()
 	PayloadBytes int64
+	RequestType  string          // chat | image | tools | embed | rerank | decision
+	BusyGroups   map[string]bool // optional simulator override: groups treated as busy
 	HasMedia     bool
 	HasTools     bool
 	AllowedSet   map[string]bool // nil = allow all (e.g. simulator)
+}
+
+func isGroupBusy(adm *admission.Manager, facts RequestFacts, groupID string) bool {
+	if facts.BusyGroups != nil && facts.BusyGroups[groupID] {
+		return true
+	}
+	return adm.GroupBusy(groupID)
 }
 
 // HasMedia recursively inspects an OpenAI messages slice for image/video/audio blocks.
@@ -168,6 +177,28 @@ func Plan(
 				}
 			}
 		}
+		if r.MatchRequestType != "" {
+			effType := strings.ToLower(strings.TrimSpace(facts.RequestType))
+			if effType == "" {
+				if facts.HasMedia {
+					effType = "image"
+				} else if facts.HasTools {
+					effType = "tools"
+				} else {
+					effType = "chat"
+				}
+			}
+			wantType := strings.ToLower(strings.TrimSpace(r.MatchRequestType))
+			if wantType == "media" || wantType == "vision" {
+				wantType = "image"
+			}
+			if effType != wantType {
+				continue
+			}
+		}
+		if r.MatchGroupBusy != "" && !isGroupBusy(adm, facts, r.MatchGroupBusy) {
+			continue
+		}
 		if r.HasMedia != nil && *r.HasMedia != facts.HasMedia {
 			continue
 		}
@@ -253,7 +284,7 @@ func Plan(
 		dec.GroupID = ep.GroupID
 		dec.UpstreamModel = model.UpstreamModel
 		dec.Pinned = true
-		dec.ShouldQueue = adm.GroupBusy(ep.GroupID)
+		dec.ShouldQueue = isGroupBusy(adm, facts, ep.GroupID)
 		reason := "pinned_alias"
 		if dec.ShouldQueue {
 			reason = "pinned_alias_queued"
@@ -349,7 +380,7 @@ func Plan(
 			}
 		}
 
-		busy := adm.GroupBusy(ep.GroupID)
+		busy := isGroupBusy(adm, facts, ep.GroupID)
 		reason := "available"
 		if busy {
 			reason = "busy_or_circuit_open"
@@ -368,7 +399,7 @@ func Plan(
 	chosen := eligible[0]
 	foundIdle := false
 	for _, c := range eligible {
-		if !adm.GroupBusy(c.ep.GroupID) {
+		if !isGroupBusy(adm, facts, c.ep.GroupID) {
 			chosen = c
 			foundIdle = true
 			break
