@@ -1,4 +1,4 @@
-# routeLLM
+<h1 align="left"><img src="docs/logo.svg" alt="routeLLM logo" width="32" height="32" align="absmiddle" />&nbsp;routeLLM</h1>
 
 A lightweight, self-hosted, single-binary LLM gateway for local GPU inference backends. Built in Go with an embedded TypeScript dashboard and pure-Go SQLite (`modernc.org/sqlite`) — no Postgres, Redis, or Docker socket required.
 
