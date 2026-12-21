@@ -30,6 +30,8 @@ export class RouteLLMApp {
   private refreshSec = Number(localStorage.getItem('routellm_refresh_sec')) || 5;
   private showRevoked = false;
   private selectedReq: any = null;
+  private selectedAliases: Set<string> = new Set();
+  private detectedModels: Array<{ id: string; context_window?: number; max_output_tokens?: number }> = [];
   private reqLimit = Number(localStorage.getItem('routellm_req_limit')) || 50;
   private reqPage = 0;
   private reqSearch = '';
@@ -51,7 +53,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.8.1';
+  private appVersion = '1.9.8';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
@@ -262,6 +264,53 @@ export class RouteLLMApp {
         </div>
       </main>
       ${pickerHTML}
+      ${this.selectedReq ? (() => {
+        const sr = this.selectedReq;
+        let decObj: any = null;
+        try { decObj = sr.route_reason_json ? JSON.parse(sr.route_reason_json) : null; } catch {}
+        const matchedRules: string[] = Array.isArray(decObj?.matched_rules) ? decObj.matched_rules : [];
+        const ruleSummary = matchedRules.length ? matchedRules.join(', ') : 'Default tier (no rule override)';
+        return `<div class="modal-backdrop" id="req-modal-backdrop"><div class="modal-box" style="max-width:680px;width:95%;">
+          <div class="space-between mb">
+            <strong>Request Detail: <code>${esc(sr.id)}</code></strong>
+            <button class="btn sm" id="close-req-detail">Close</button>
+          </div>
+          <div class="grid-3 mb" style="gap:8px;font-size:12px;">
+            <div><span class="muted">App:</span> <strong>${esc(sr.app_name || '—')}</strong></div>
+            <div><span class="muted">Status:</span> <span class="pill ${sr.status_code >= 500 ? 'err' : sr.status_code >= 400 ? 'warn' : 'ok'}">${sr.status_code || sr.state}</span></div>
+            <div><span class="muted">Time:</span> ${esc(shortDate(sr.started_at))} ${esc(shortTime(sr.started_at))}</div>
+            <div><span class="muted">Requested:</span> <code>${esc(sr.public_model || '—')}</code></div>
+            <div><span class="muted">Resolved:</span> <code>${esc(sr.resolved_alias || '—')}</code></div>
+            <div><span class="muted">Endpoint:</span> <code>${esc(sr.endpoint_id || '—')}</code></div>
+          </div>
+          <div class="row mono mb" style="gap:14px;font-size:11px;flex-wrap:wrap;padding:8px;border:1px solid var(--border);border-radius:6px;">
+            <span>queue=${sr.queue_ms ?? 0}ms</span>
+            <span>connect=${sr.connect_ms ?? 0}ms</span>
+            <span>prefill=${sr.prefill_ms ?? 0}ms</span>
+            <span>decode=${sr.decode_ms ?? 0}ms</span>
+            <span>total=${sr.total_ms ?? 0}ms</span>
+            <span>usage=${esc(sr.usage_source || '—')}</span>
+            <span>finish=${esc(sr.finish_reason || '—')}</span>
+          </div>
+          <div class="sim-stage mb" style="margin:6px 0 12px 0;">
+            <div class="sim-step">1. Request<br><strong>${esc(sr.public_model || '—')}</strong></div>
+            <span class="rule-arrow"></span>
+            <div class="sim-step accent">2. Rules<br><strong>${esc(matchedRules.length ? matchedRules.join(', ') : 'Default tier')}</strong></div>
+            <span class="rule-arrow"></span>
+            <div class="sim-step ${sr.status_code >= 400 ? 'err' : 'ok'}">3. Routed To<br><strong>${esc(sr.resolved_alias || '—')}</strong></div>
+            <span class="rule-arrow"></span>
+            <div class="sim-step">4. Upstream<br><strong>${esc(sr.endpoint_id || '—')}</strong></div>
+          </div>
+          <div class="mb" style="padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);">
+            <div class="muted" style="font-size:10px;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:4px;">Rule Output</div>
+            <div style="font-size:12px;"><strong>${esc(ruleSummary)}</strong>${decObj?.chosen_group ? ` <span class="pill">group: ${esc(decObj.chosen_group)}</span>` : ''}${decObj?.pinned ? ` <span class="pill accent">pinned</span>` : ''}</div>
+          </div>
+          <details>
+            <summary class="muted" style="cursor:pointer;font-size:12px;">Show Full Decision JSON</summary>
+            <div class="code-box mt" style="max-height:260px;overflow:auto;">${esc(prettyJSON(sr.route_reason_json))}</div>
+          </details>
+        </div></div>`;
+      })() : ''}
       <footer class="statusbar">
         <span>routeLLM v${esc(this.appVersion)}</span>
         <span>${esc(statusText)}</span>
@@ -444,7 +493,7 @@ export class RouteLLMApp {
         </div>
         ${this.showColPicker ? `<div class="row mb" style="padding:8px;border:1px solid var(--border);border-radius:6px;">
           <span class="muted" style="font-size:11px;">Visible columns:</span>
-          ${['resolved', 'endpoint', 'cache', 'ttft', 'decode', 'draft', 'experts'].map((c) => `<label style="font-size:11px;"><input type="checkbox" data-col-toggle="${c}" ${this.hiddenCols[c] ? '' : 'checked'} /> ${c}</label>`).join('')}
+          ${['resolved', 'model', 'endpoint', 'cache', 'ttft', 'decode', 'draft', 'experts'].map((c) => `<label style="font-size:11px;"><input type="checkbox" data-col-toggle="${c}" ${this.hiddenCols[c] ? '' : 'checked'} /> ${c}</label>`).join('')}
         </div>` : ''}
         ${this.renderRequestTable(rec, true)}
       </div>`;
@@ -662,7 +711,7 @@ export class RouteLLMApp {
     const total = Number(res.total || 0);
     const totalPages = this.reqLimit === -1 ? 1 : Math.max(1, Math.ceil(total / effLimit));
     const curPage = Math.min(this.reqPage, totalPages - 1);
-    const allCols = ['resolved', 'endpoint', 'cache', 'ttft', 'decode', 'draft', 'experts'];
+    const allCols = ['resolved', 'model', 'endpoint', 'cache', 'ttft', 'decode', 'draft', 'experts'];
     return `
       <div class="space-between mb">
         <div class="row">
@@ -706,23 +755,7 @@ export class RouteLLMApp {
             <button class="btn sm" id="req-next" ${curPage >= totalPages - 1 ? 'disabled' : ''}>Next →</button>
           </div>
         </div>` : ''}
-      </div>
-      ${this.selectedReq ? `<div class="card mt">
-        <div class="space-between mb">
-          <strong>Request Detail: <code>${esc(this.selectedReq.id)}</code></strong>
-          <button class="btn sm" id="close-req-detail">Close</button>
-        </div>
-        <div class="row mono mb" style="gap:16px;font-size:11px;">
-          <span>queue=${this.selectedReq.queue_ms}ms</span>
-          <span>connect=${this.selectedReq.connect_ms}ms</span>
-          <span>prefill=${this.selectedReq.prefill_ms}ms</span>
-          <span>decode=${this.selectedReq.decode_ms}ms</span>
-          <span>total=${this.selectedReq.total_ms}ms</span>
-          <span>usage_source=${esc(this.selectedReq.usage_source)}</span>
-          <span>finish=${esc(this.selectedReq.finish_reason || '—')}</span>
-        </div>
-        <div class="code-box">${esc(prettyJSON(this.selectedReq.route_reason_json))}</div>
-      </div>` : ''}`;
+      </div>`;
   }
 
   private renderRequestTable(items: any[], clickable = false): string {
@@ -732,6 +765,7 @@ export class RouteLLMApp {
       <thead><tr>
         <th>Date</th><th>Time</th><th>App</th><th>Requested</th>
         ${show('resolved') ? '<th>Resolved</th>' : ''}
+        ${show('model') ? '<th>Model</th>' : ''}
         ${show('endpoint') ? '<th>Endpoint</th>' : ''}
         <th>Status</th><th class="num">Dur</th><th class="num">Prompt</th>
         ${show('cache') ? '<th class="num">Cache</th>' : ''}
@@ -750,6 +784,7 @@ export class RouteLLMApp {
           <td>${esc(r.app_name || '—')}</td>
           <td>${esc(r.public_model)}</td>
           ${show('resolved') ? `<td>${esc(r.resolved_alias || '—')}</td>` : ''}
+          ${show('model') ? `<td>${esc(r.upstream_model || '—')}</td>` : ''}
           ${show('endpoint') ? `<td>${esc(r.endpoint_id || '—')}</td>` : ''}
           <td><span class="pill ${cls}">${r.status_code || r.state}</span></td>
           <td class="num">${(r.total_ms / 1000).toFixed(2)}s</td>
@@ -779,6 +814,7 @@ export class RouteLLMApp {
     const maxVirt = Math.max(1, ...(st.by_virtual_model || []).map((x: any) => x.input_tokens + x.output_tokens));
     const maxAlias = Math.max(1, ...(st.by_alias || []).map((x: any) => x.input_tokens + x.output_tokens));
     const maxEP = Math.max(1, ...(st.by_endpoint || []).map((x: any) => x.input_tokens + x.output_tokens));
+    const maxMod = Math.max(1, ...(st.by_model || []).map((x: any) => x.input_tokens + x.output_tokens));
     const barCard = (title: string, rows: any[], maxVal: number, fillCls = '') => `
       <div class="card">
         <div class="card-title">${title}</div>
@@ -834,6 +870,9 @@ export class RouteLLMApp {
       <div class="grid-2 mt">
         ${barCard('Token Usage per Virtual Model (LLM:*)', st.by_virtual_model || [], maxVirt, 'amber')}
         ${barCard('Token Usage per Real Alias / Model (3090:*, 5060ti:*)', st.by_alias || [], maxAlias)}
+      </div>
+      <div class="mt">
+        ${barCard('Token Usage per Model (Upstream)', st.by_model || [], maxMod, 'amber')}
       </div>
       <div class="card mt">
         <div class="card-title">Latency & Throughput Percentiles</div>
@@ -1009,7 +1048,7 @@ export class RouteLLMApp {
           <div class="field"><label>Name</label><input id="ep-name" required value="${esc(item.name || '')}" placeholder="My Backend" /></div>
           <div class="field"><label>Base URL</label><input id="ep-url" required value="${esc(item.base_url || '')}" placeholder="http://192.168.29.235:18020/v1" /></div>
           <div class="field"><label>Type / Adapter</label><select id="ep-adapter">
-            <option value="openai" ${!['embedding', 'rerank', 'passthrough'].includes(item.adapter) ? 'selected' : ''}>OpenAI / Chat</option>
+            <option value="openai" ${!['embedding', 'rerank', 'passthrough'].includes(item.adapter) ? 'selected' : ''}>OpenAI Compatible</option>
             <option value="embedding" ${item.adapter === 'embedding' ? 'selected' : ''}>Embedding (llama.cpp / OpenAI)</option>
             <option value="rerank" ${item.adapter === 'rerank' ? 'selected' : ''}>Rerank (Hindsight / TEI)</option>
             <option value="passthrough" ${item.adapter === 'passthrough' ? 'selected' : ''}>Passthrough (decisions / custom)</option>
@@ -1017,8 +1056,8 @@ export class RouteLLMApp {
           <div class="field"><label>Concurrency Group</label><select id="ep-group">${groups.map((g) => `<option value="${esc(g.id)}" ${item.group_id === g.id ? 'selected' : ''}>${esc(g.id)} (${g.capacity})</option>`).join('')}</select></div>
           <div class="field"><label>API Key (saved encrypted in DB — optional)</label><input id="ep-apikey" type="password" value="" placeholder="${item.has_api_key ? '•••••••• (saved; enter new to replace)' : 'Paste upstream API key here'}" /></div>
           <div class="field"><label>API Key Ref fallback (env:VAR or file:/path)</label><input id="ep-keyref" value="${esc(item.api_key_ref || '')}" placeholder="optional fallback" /></div>
-          <div class="field"><label>Min Free VRAM MiB (wake guard)</label><input id="ep-vram" type="number" value="${item.min_free_vram_mib ?? 15360}" /></div>
-          <div class="field"><label>Health Check Interval (min)</label><input id="ep-hc-min" type="number" min="1" value="${item.health_check_min || 5}" /></div>
+          <div class="field" id="ep-vram-wrap" style="${item.require_vram_to_wake ? '' : 'display:none;'}"><label>Min Free VRAM MiB (wake guard)</label><input id="ep-vram" type="number" value="${item.min_free_vram_mib ?? 15360}" /></div>
+          <div class="field" id="ep-hc-min-wrap" style="${item.health_check_enabled ? '' : 'display:none;'}"><label>Health Check Interval (min)</label><input id="ep-hc-min" type="number" min="1" value="${item.health_check_min || 5}" /></div>
           <div class="field" id="ep-unload-path-wrap" style="${item.supports_unload ? '' : 'display:none;'}"><label>Unload Path</label><input id="ep-unload-path" value="${esc(item.unload_path || '')}" placeholder="/v1/unload" /></div>
           <div class="field" id="ep-unload-sec-wrap" style="${item.supports_unload ? '' : 'display:none;'}"><label>Unload Idle Time (sec)</label><input id="ep-unload-sec" type="number" min="0" value="${item.unload_idle_sec ?? 0}" placeholder="e.g. 300" /></div>
           <div class="row" style="align-items:flex-end;padding-bottom:10px;grid-column:1 / -1;">
@@ -1026,7 +1065,7 @@ export class RouteLLMApp {
             <label><input id="ep-hc-enabled" type="checkbox" ${item.health_check_enabled ? 'checked' : ''} /> Health Check (alive alert)</label>
             <label><input id="ep-req-vram" type="checkbox" ${item.require_vram_to_wake ? 'checked' : ''} /> Require VRAM</label>
             <label><input id="ep-unload" type="checkbox" ${item.supports_unload ? 'checked' : ''} /> Unload</label>
-            <label title="Allow keyless POST /rerank from private LAN IPs (e.g. Hindsight TEI)"><input id="ep-keyless" type="checkbox" ${item.allow_keyless_lan ? 'checked' : ''} /> Keyless LAN (rerank)</label>
+            <label id="ep-keyless-wrap" style="${item.adapter === 'rerank' ? '' : 'display:none;'}" title="Allow keyless POST /rerank from private LAN IPs (e.g. Hindsight TEI)"><input id="ep-keyless" type="checkbox" ${item.allow_keyless_lan ? 'checked' : ''} /> Keyless LAN (rerank)</label>
           </div>
           <div class="row" style="grid-column:1 / -1;">
             <button class="btn primary sm" type="submit">Save Endpoint</button>
@@ -1055,7 +1094,6 @@ export class RouteLLMApp {
             <div class="hero-sub mt">ID: ${esc(ep.id)} · Base URL: ${esc(ep.base_url)}</div>
             <div class="hero-sub">Group: ${esc(ep.group_id)} · Key: ${ep.has_api_key ? '<span class="pill ok">saved (encrypted)</span>' : esc(ep.api_key_ref || 'none')} · VRAM guard: ${ep.require_vram_to_wake ? `on (${ep.min_free_vram_mib || 15360} MiB)` : 'off'} · Check: ${ep.health_check_enabled ? `every ${ep.health_check_min || 5}m` : 'off'}${ep.supports_unload && ep.unload_idle_sec ? ` · Unload: ${ep.unload_idle_sec}s` : ''}</div>
             <div class="row mt">
-              <button class="btn sm" data-discover="${esc(ep.id)}">Discover /v1/models</button>
               ${ep.supports_unload ? `<button class="btn sm danger" data-unload="${esc(ep.id)}">Unload</button>` : ''}
               ${isAdmin ? `<button class="btn sm" data-edit-ep="${esc(ep.id)}">Edit</button>` : ''}
               ${isAdmin ? `<button class="btn sm danger" data-del-ep="${esc(ep.id)}">Delete</button>` : ''}
@@ -1066,30 +1104,35 @@ export class RouteLLMApp {
       })()}
 
       <div class="space-between mt mb">
-        <strong>Real Models (${mods.length})</strong>
+        <strong>Models (${mods.length})</strong>
         ${isAdmin ? `<button class="btn primary sm" id="new-mod-btn">+ Add Model</button>` : ''}
       </div>
       ${(() => {
         const buildModForm = (m: any) => `<form id="mod-form" class="grid-3">
           <div class="field"><label>ID</label><input id="mod-id" required value="${esc(m.id || '')}" /></div>
           <div class="field"><label>Endpoint</label><select id="mod-ep">${eps.map((e) => `<option value="${esc(e.id)}" ${m.endpoint_id === e.id ? 'selected' : ''}>${esc(e.id)}</option>`).join('')}</select></div>
-          <div class="field"><label>Upstream Model ID</label><input id="mod-up" required value="${esc(m.upstream_model || '')}" /></div>
+          <div class="field"><label>Upstream Model ID (select or type)</label><input id="mod-up" list="mod-up-list" required value="${esc(m.upstream_model || '')}" placeholder="Detect or type model ID" /><datalist id="mod-up-list">${this.detectedModels.map((dm) => `<option value="${esc(dm.id)}"></option>`).join('')}</datalist></div>
           <div class="field"><label>Display Name</label><input id="mod-disp" value="${esc(m.display_name || '')}" /></div>
           <div class="field"><label>Context Window</label><input id="mod-ctx" type="number" required value="${m.context_window ?? 262144}" /></div>
           <div class="field"><label>Max Output Tokens</label><input id="mod-out" type="number" required value="${m.max_output_tokens ?? 32768}" /></div>
           <div class="field"><label>Price In ($/1M tokens)</label><input id="mod-pin" type="number" step="0.01" value="${m.price_in_per_mtok ?? 0}" /></div>
           <div class="field"><label>Price Out ($/1M tokens)</label><input id="mod-pout" type="number" step="0.01" value="${m.price_out_per_mtok ?? 0}" /></div>
-          <div class="row" style="grid-column:1 / -1;">
-            <label><input id="cap-text" type="checkbox" ${m.capabilities?.text !== false ? 'checked' : ''} /> Text</label>
-            <label><input id="cap-vision" type="checkbox" ${m.capabilities?.vision ? 'checked' : ''} /> Vision</label>
-            <label><input id="cap-tools" type="checkbox" ${m.capabilities?.tools ? 'checked' : ''} /> Tools</label>
-            <label><input id="cap-reason" type="checkbox" ${m.capabilities?.reasoning ? 'checked' : ''} /> Reasoning</label>
-            <label><input id="cap-struct" type="checkbox" ${m.capabilities?.structured_output ? 'checked' : ''} /> Structured</label>
-            <button class="btn primary sm" type="submit">Save Model</button>
-            <button class="btn sm" type="button" id="cancel-mod-btn">Cancel</button>
+          <div class="space-between" style="grid-column:1 / -1;gap:12px;flex-wrap:wrap;">
+            <div class="row" style="gap:10px;flex-wrap:wrap;">
+              <button class="btn sm" type="button" id="mod-detect-btn">Detect Models</button>
+              <label><input id="cap-text" type="checkbox" ${m.capabilities?.text !== false ? 'checked' : ''} /> Text</label>
+              <label><input id="cap-vision" type="checkbox" ${m.capabilities?.vision ? 'checked' : ''} /> Vision</label>
+              <label><input id="cap-tools" type="checkbox" ${m.capabilities?.tools ? 'checked' : ''} /> Tools</label>
+              <label><input id="cap-reason" type="checkbox" ${m.capabilities?.reasoning ? 'checked' : ''} /> Reasoning</label>
+              <label><input id="cap-struct" type="checkbox" ${m.capabilities?.structured_output ? 'checked' : ''} /> Structured</label>
+            </div>
+            <div class="row">
+              <button class="btn primary sm" type="submit">Save Model</button>
+              <button class="btn sm" type="button" id="cancel-mod-btn">Cancel</button>
+            </div>
           </div>
         </form>`;
-        return `${em && em._isNew ? `<div class="card mb"><div class="card-title"><span>Add Real Model</span></div>${buildModForm(em)}</div>` : ''}
+        return `${em && em._isNew ? `<div class="card mb"><div class="card-title"><span>Add Model</span></div>${buildModForm(em)}</div>` : ''}
       <div class="card">
         <div class="table-wrap"><table>
           <thead><tr><th>ID</th><th>Endpoint</th><th>Upstream Model</th><th>Context</th><th>Max Out</th><th>$/1M In / Out</th><th>Capabilities</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
@@ -1163,9 +1206,78 @@ export class RouteLLMApp {
       })()}
 
       <div class="space-between mb">
-        <strong>Aliases (${aliases.length})</strong>
-        ${isAdmin ? `<button class="btn primary sm" id="new-alias-btn">+ Add Alias</button>` : ''}
+        <strong>Aliases (${aliases.length})${this.selectedAliases.size ? ` <span class="pill accent">${this.selectedAliases.size} selected</span>` : ''}</strong>
+        ${isAdmin ? `<div class="row"><button class="btn sm" id="save-alias-prof-btn">Save Profile</button><button class="btn primary sm" id="new-alias-btn">+ Add Alias</button></div>` : ''}
       </div>
+      ${isAdmin && (snap.alias_profiles || []).length ? (() => {
+        const profs: any[] = snap.alias_profiles || [];
+        const activeID: string = snap.active_alias_profile || '';
+        const activeProf = profs.find((p: any) => p.id === activeID);
+        const normEntry = (a: any) => JSON.stringify({
+          name: a.alias_name ?? a.name ?? '',
+          model_id: a.model_id ?? '',
+          max_out: a.max_output_tokens ?? 0,
+          defaults: a.defaults ?? {},
+          ap: a.additional_params ?? null,
+          ap_mode: a.additional_params_mode ?? '',
+        });
+        const activeDirty = (() => {
+          if (!activeProf) return false;
+          const entries: any[] = activeProf.entries || [];
+          const liveByKey = new Map<string, any>();
+          for (const a of aliases) liveByKey.set(a.id, a);
+          if (entries.length !== aliases.length) return true;
+          for (const e of entries) {
+            const cur = liveByKey.get(e.alias_id) || aliases.find((x: any) => x.name === e.alias_name);
+            if (!cur) return true;
+            if (normEntry(cur) !== normEntry(e)) return true;
+          }
+          return false;
+        })();
+        return `<div class="card mb" style="padding:10px 12px;">
+        <div class="space-between mb" style="gap:8px;flex-wrap:wrap;">
+          <div class="row" style="gap:8px;">
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Active Profile:</span>
+            <strong style="font-size:12.5px;">${activeProf ? esc(activeProf.name) : 'None'}</strong>
+            ${activeProf ? (activeDirty ? `<span class="pill warn">unsaved changes</span>` : `<span class="pill ok">in sync</span>`) : ''}
+          </div>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center;">
+          ${profs.map((pf: any) => {
+            const isAct = pf.id === activeID;
+            return `<span class="row" style="gap:4px;border:1px solid ${isAct ? 'var(--accent)' : 'var(--border)'};border-radius:6px;padding:3px 6px;">
+              <strong style="font-size:12px;">${esc(pf.name)}</strong> <span class="muted" style="font-size:10px;">(${(pf.entries || []).length})</span>
+              ${!isAct ? `<button class="btn sm primary" type="button" data-apply-prof="${esc(pf.id)}">Apply</button>` : (activeDirty ? `<button class="btn sm primary" type="button" data-update-prof="${esc(pf.id)}" title="Overwrite active profile with current edits">Update</button><button class="btn sm" type="button" data-apply-prof="${esc(pf.id)}" title="Revert aliases back to saved profile">Revert</button>` : `<span class="pill ok" style="font-size:10px;">active</span>`)}
+              <button class="btn sm" type="button" data-rename-prof="${esc(pf.id)}" title="Rename profile">Rename</button>
+              <button class="btn sm danger" type="button" data-del-prof="${esc(pf.id)}" title="Delete profile">×</button>
+            </span>`;
+          }).join('')}
+        </div>
+      </div>`;
+      })() : ''}
+      ${isAdmin && this.selectedAliases.size ? `<div class="card mb" style="border-color:var(--accent);background:var(--surface-2);">
+        <div class="space-between mb">
+          <strong>Batch Edit ${this.selectedAliases.size} Selected Alias${this.selectedAliases.size === 1 ? '' : 'es'}</strong>
+          <span class="muted" style="font-size:11px;">Only filled fields will be updated</span>
+        </div>
+        <form id="batch-alias-form" class="grid-3" style="gap:8px;">
+          <div class="field"><label>Model: ID (Upstream Model)</label><select id="ba-model"><option value="">— keep unchanged —</option>${mods.map((m: any) => `<option value="${esc(m.id)}">${esc(m.id)} (${esc(m.upstream_model)})</option>`).join('')}</select></div>
+          <div class="field"><label>Max Output</label><input id="ba-maxout" type="number" placeholder="keep" /></div>
+          <div class="field"><label>Temperature</label><input id="ba-temp" type="number" step="0.05" placeholder="keep" /></div>
+          <div class="field"><label>Top P</label><input id="ba-topp" type="number" step="0.05" placeholder="keep" /></div>
+          <div class="field"><label>Reasoning Effort</label><select id="ba-effort"><option value="">— keep —</option>${['none','low','medium','high','xhigh','max'].map((e) => `<option value="${e}">${e}</option>`).join('')}</select></div>
+          <div class="field"><label>Reasoning Budget</label><input id="ba-budget" type="number" placeholder="keep" /></div>
+          <div class="field"><label>Presence Penalty</label><input id="ba-pres" type="number" step="0.1" placeholder="keep" /></div>
+          <div class="field"><label>Top K</label><input id="ba-topk" type="number" step="1" placeholder="keep" /></div>
+          <div class="field"><label>Min P</label><input id="ba-minp" type="number" step="0.01" placeholder="keep" /></div>
+          <div class="field"><label>Repetition Penalty</label><input id="ba-rep" type="number" step="0.05" placeholder="keep" /></div>
+          <div class="row" style="grid-column:span 2;align-items:flex-end;padding-bottom:8px;">
+            <button class="btn primary sm" type="submit">Apply to ${this.selectedAliases.size} Selected</button>
+            <button class="btn sm" type="button" id="ba-dup-btn">Duplicate</button>
+            <button class="btn sm" type="button" id="ba-clear-btn">Cancel</button>
+          </div>
+        </form>
+      </div>` : ''}
       ${(() => {
         const modById: Record<string, any> = {};
         for (const m of mods) modById[m.id] = m;
@@ -1189,7 +1301,7 @@ export class RouteLLMApp {
             <div class="field"><label>Temperature</label><input id="a-temp" type="number" step="0.05" value="${d.temperature ?? 0.7}" /></div>
             <div class="field"><label>Top P</label><input id="a-topp" type="number" step="0.05" value="${d.top_p ?? 0.8}" /></div>
             <div class="field"><label>Reasoning Effort</label><select id="a-effort">
-              ${['none', 'low', 'medium', 'high', 'xhigh'].map((e) => `<option value="${e}" ${(d.reasoning_effort || 'none') === e ? 'selected' : ''}>${e}</option>`).join('')}
+              ${['none', 'low', 'medium', 'high', 'xhigh', 'max'].map((e) => `<option value="${e}" ${(d.reasoning_effort || 'none') === e ? 'selected' : ''}>${e}</option>`).join('')}
             </select></div>
             <div class="field"><label>Reasoning Budget Tokens</label><input id="a-budget" type="number" value="${d.reasoning_budget_tokens ?? 0}" /></div>
             <div class="field"><label>Presence Penalty</label><input id="a-pres" type="number" step="0.1" value="${d.presence_penalty ?? 0}" /></div>
@@ -1218,7 +1330,7 @@ export class RouteLLMApp {
         ${ea && ea._isNew ? `<div class="card mb"><div class="card-title"><span>Add Alias</span></div>${buildAliasForm(ea)}</div>` : ''}
         <div class="card">
           <div class="table-wrap"><table>
-            <thead><tr><th>Name</th><th>Model: ID (Upstream Model)</th><th>Pinned</th><th>Max Out</th><th>Params</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
+            <thead><tr>${isAdmin ? `<th style="width:32px;"><input type="checkbox" id="alias-sel-all" ${aliases.length && aliases.every((a: any) => this.selectedAliases.has(a.id)) ? 'checked' : ''} title="Select all aliases" /></th>` : ''}<th>Name</th><th>Model: ID (Upstream Model)</th><th>Pinned</th><th>Max Out</th><th>Params</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
             <tbody>${aliases.map((a: any) => {
               const d = a.defaults || {};
               const ap = a.additional_params || {};
@@ -1230,13 +1342,14 @@ export class RouteLLMApp {
                 : '';
               const isEditing = ea && !ea._isNew && ea.id === a.id;
               return `<tr>
+                ${isAdmin ? `<td><input type="checkbox" data-sel-alias="${esc(a.id)}" ${this.selectedAliases.has(a.id) ? 'checked' : ''} /></td>` : ''}
                 <td><strong>${esc(a.name)}</strong></td>
                 <td>${esc(modelLabel(a.model_id))}</td>
                 <td>${a.pinned ? '<span class="pill accent">pinned</span>' : 'auto'}</td>
                 <td>${a.max_output_tokens || '—'}</td>
                 <td>t=${d.temperature ?? '—'} p=${d.top_p ?? '—'} k=${d.top_k ?? '—'} eff=${d.reasoning_effort ?? '—'} b=${d.reasoning_budget_tokens ?? '—'}${espTag}${extraTag}</td>
                 ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-alias="${esc(a.id)}">Edit</button> <button class="btn sm danger" data-del-alias="${esc(a.id)}">Delete</button></div></td>` : ''}
-              </tr>${isEditing ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 6 : 5}">${buildAliasForm(ea)}</td></tr>` : ''}`;
+              </tr>${isEditing ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 7 : 5}">${buildAliasForm(ea)}</td></tr>` : ''}`;
             }).join('')}</tbody>
           </table></div>
         </div>`;
@@ -1284,6 +1397,8 @@ export class RouteLLMApp {
           body = `<strong>Min payload bytes</strong> <input type="number" min="0" data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value" value="${b.value ?? 65536}" style="width:120px;" />`;
         } else if (b.type === 'group_busy') {
           body = `<strong>Group is busy</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value">${groupIds.map((g) => `<option value="${esc(g)}" ${b.value === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>`;
+        } else if (b.type === 'on_failure') {
+          body = `<strong>On failure / 503</strong> <span class="pill warn">triggers during failover</span>`;
         } else if (b.type === 'route_alias') {
           body = `<strong>Route to Alias</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value">${aliasNames.map((n) => `<option value="${esc(n)}" ${b.value === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
         } else if (b.type === 'route_group') {
@@ -1299,11 +1414,13 @@ export class RouteLLMApp {
           ['model', 'Model', 'Trigger on model name or prefix'],
           ['request_type', 'Request type', 'Trigger on chat, image, tools, embed, rerank, or decision'],
           ['group_busy', 'Group busy', 'Trigger when a concurrency group is full'],
+          ['on_failure', 'On failure / 503', 'Trigger during upstream error or circuit-open failover'],
         ] : this.rulePicker === 'condition' ? [
           ['app', 'App equals', 'Only match a specific app'],
           ['model', 'Model prefix', 'Only match a model prefix'],
           ['request_type', 'Request type', 'Match chat, image, tools, embed, rerank, or decision'],
           ['group_busy', 'Group busy', 'Only match when a group is busy'],
+          ['on_failure', 'On failure / 503', 'Only match during upstream failure or failover'],
           ['time', 'Time window', 'Between start and end HH:MM'],
           ['days', 'Days', 'Weekdays, weekends, or specific days'],
           ['bytes', 'Min payload bytes', 'Payload size threshold'],
@@ -1357,6 +1474,7 @@ export class RouteLLMApp {
       if (r.match_model) conds.push(`Model ~ ${r.match_model}`);
       if (r.match_request_type) conds.push(`Type = ${r.match_request_type}`);
       if (r.match_group_busy) conds.push(`${r.match_group_busy} busy`);
+      if (r.match_on_failure) conds.push('on failure/503');
       if (r.time_from && r.time_to) conds.push(`${r.time_from}–${r.time_to}`);
       if (r.days) conds.push(r.days);
       if (r.min_bytes > 0) conds.push(`>= ${r.min_bytes.toLocaleString()} B`);
@@ -1398,6 +1516,7 @@ export class RouteLLMApp {
           <div class="row" style="grid-column:1 / -1;gap:12px;flex-wrap:wrap;align-items:center;">
             <span class="muted" style="font-size:11px;">Simulate Busy Groups:</span>
             ${groupIds.map((g) => `<label style="font-size:12px;"><input type="checkbox" data-sim-busy="${esc(g)}" ${(this.simDraft?.busy_groups || []).includes(g) ? 'checked' : ''} /> ${esc(g)}</label>`).join('') || '<span class="muted">none</span>'}
+            <label style="font-size:12px;margin-left:8px;"><input type="checkbox" id="sim-failure" ${this.simDraft?.on_failure ? 'checked' : ''} /> Simulate Failure / 503</label>
             <button class="btn primary sm" type="submit" style="margin-left:auto;">Simulate</button>
           </div>
         </form>
@@ -2140,6 +2259,12 @@ export class RouteLLMApp {
       this.selectedReq = null;
       void this.render();
     });
+    this.root.querySelector('#req-modal-backdrop')?.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).id === 'req-modal-backdrop') {
+        this.selectedReq = null;
+        void this.render();
+      }
+    });
     this.root.querySelector('#recent-limit-sel')?.addEventListener('change', (e) => {
       const n = Number((e.target as HTMLSelectElement).value) || 20;
       this.recentLimit = n;
@@ -2349,6 +2474,7 @@ export class RouteLLMApp {
         if (found.match_model) conds.push({ type: 'model', value: found.match_model });
         if (found.match_request_type) conds.push({ type: 'request_type', value: found.match_request_type });
         if (found.match_group_busy) conds.push({ type: 'group_busy', value: found.match_group_busy });
+        if (found.match_on_failure) conds.push({ type: 'on_failure', value: 'true' });
         if (found.time_from && found.time_to) conds.push({ type: 'time', from: found.time_from, to: found.time_to });
         if (found.days) conds.push({ type: 'days', value: found.days });
         if (found.min_bytes > 0) conds.push({ type: 'bytes', value: found.min_bytes });
@@ -2464,6 +2590,7 @@ export class RouteLLMApp {
         match_model: '',
         match_request_type: '',
         match_group_busy: '',
+        match_on_failure: false,
         days: '',
         time_from: '',
         time_to: '',
@@ -2477,6 +2604,7 @@ export class RouteLLMApp {
         if (b.type === 'model' && b.value) item.match_model = b.value;
         if (b.type === 'request_type' && b.value) item.match_request_type = b.value;
         if (b.type === 'group_busy' && b.value) item.match_group_busy = b.value;
+        if (b.type === 'on_failure') item.match_on_failure = true;
         if (b.type === 'time') { item.time_from = b.from || ''; item.time_to = b.to || ''; }
         if (b.type === 'days' && b.value) item.days = b.value;
         if (b.type === 'bytes' && b.value) item.min_bytes = Number(b.value) || 0;
@@ -2862,6 +2990,7 @@ export class RouteLLMApp {
           payload_bytes: Number((this.root.querySelector('#sim-bytes') as HTMLInputElement).value) || 0,
           request_type: reqType,
           busy_groups: busyGroups,
+          on_failure: !!(this.root.querySelector('#sim-failure') as HTMLInputElement | null)?.checked,
           has_media: reqType === 'image',
           has_tools: reqType === 'tools',
         };
@@ -3073,6 +3202,18 @@ export class RouteLLMApp {
       if (pw) pw.style.display = on ? '' : 'none';
       if (sw) sw.style.display = on ? '' : 'none';
     });
+    this.root.querySelector('#ep-req-vram')?.addEventListener('change', (e) => {
+      const vw = this.root.querySelector('#ep-vram-wrap') as HTMLElement | null;
+      if (vw) vw.style.display = (e.target as HTMLInputElement).checked ? '' : 'none';
+    });
+    this.root.querySelector('#ep-hc-enabled')?.addEventListener('change', (e) => {
+      const hw = this.root.querySelector('#ep-hc-min-wrap') as HTMLElement | null;
+      if (hw) hw.style.display = (e.target as HTMLInputElement).checked ? '' : 'none';
+    });
+    this.root.querySelector('#ep-adapter')?.addEventListener('change', (e) => {
+      const kw = this.root.querySelector('#ep-keyless-wrap') as HTMLElement | null;
+      if (kw) kw.style.display = (e.target as HTMLSelectElement).value === 'rerank' ? '' : 'none';
+    });
     this.root.querySelector('#ep-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const snap = structuredClone(this.cachedSnap);
@@ -3121,6 +3262,41 @@ export class RouteLLMApp {
       void this.render();
     });
     this.root.querySelector('#cancel-mod-btn')?.addEventListener('click', () => { this.editingModel = null; void this.render(); });
+    this.root.querySelector('#mod-detect-btn')?.addEventListener('click', async () => {
+      const epID = (this.root.querySelector('#mod-ep') as HTMLSelectElement)?.value;
+      if (!epID) return;
+      try {
+        const res = await api(`/api/v1/endpoints/${encodeURIComponent(epID)}/models`);
+        const rawList: any[] = res?.data || res?.models || (Array.isArray(res) ? res : []);
+        this.detectedModels = rawList.map((d: any) => {
+          // Prefer serving n_ctx / context_length over n_ctx_train (which is the theoretical training max, e.g. 262144 vs 8192).
+          const ctx = d.meta?.n_ctx || d.context_length || d.max_context_length || d.max_model_len || d.limit?.context || d.meta?.n_ctx_train || undefined;
+          const out = d.limit?.output || d.meta?.llamaswap?.max_output_tokens || d.max_output_tokens || d.max_tokens || d.top_provider?.max_completion_tokens || undefined;
+          return { id: String(d.id || d.name || ''), context_window: ctx ? Number(ctx) : undefined, max_output_tokens: out ? Number(out) : undefined };
+        }).filter((d) => d.id);
+        const dl = this.root.querySelector('#mod-up-list');
+        if (dl) dl.innerHTML = this.detectedModels.map((dm) => `<option value="${esc(dm.id)}"></option>`).join('');
+        const first = this.detectedModels[0];
+        if (first) {
+          const upEl = this.root.querySelector('#mod-up') as HTMLInputElement;
+          const idEl = this.root.querySelector('#mod-id') as HTMLInputElement;
+          const dispEl = this.root.querySelector('#mod-disp') as HTMLInputElement;
+          const ctxEl = this.root.querySelector('#mod-ctx') as HTMLInputElement;
+          const outEl = this.root.querySelector('#mod-out') as HTMLInputElement;
+          upEl.value = first.id;
+          if (first.context_window && ctxEl) ctxEl.value = String(first.context_window);
+          if (first.max_output_tokens && outEl) outEl.value = String(first.max_output_tokens);
+          const friendly = first.id.replace(/^.*\//, '').replace(/\.gguf$/i, '');
+          if (!dispEl.value.trim()) dispEl.value = friendly;
+          if (!idEl.value.trim()) idEl.value = friendly.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+          this.notify(`Detected ${this.detectedModels.length} model(s) from ${epID}. Selected "${first.id}".`);
+        } else {
+          this.notify(`No models returned by ${epID}.`, true);
+        }
+      } catch (err: any) {
+        this.notify(`Detect failed: ${err.message}`, true);
+      }
+    });
     this.root.querySelectorAll('button[data-edit-mod]').forEach((b) => b.addEventListener('click', () => {
       const id = (b as HTMLElement).dataset.editMod!;
       if (this.editingModel && !this.editingModel._isNew && this.editingModel.id === id) { this.editingModel = null; this.origEditID = ''; void this.render(); return; }
@@ -3245,6 +3421,210 @@ export class RouteLLMApp {
       this.editingAlias = structuredClone((this.cachedSnap?.aliases || []).find((x: any) => x.id === id));
       void this.render();
     }));
+    this.root.querySelector('#alias-sel-all')?.addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked;
+      if (checked) for (const a of this.cachedSnap?.aliases || []) this.selectedAliases.add(a.id);
+      else this.selectedAliases.clear();
+      void this.render();
+    });
+    this.root.querySelectorAll('input[data-sel-alias]').forEach((cb) => cb.addEventListener('change', (e) => {
+      const id = (cb as HTMLElement).dataset.selAlias!;
+      if ((e.target as HTMLInputElement).checked) this.selectedAliases.add(id);
+      else this.selectedAliases.delete(id);
+      void this.render();
+    }));
+    this.root.querySelector('#ba-clear-btn')?.addEventListener('click', () => { this.selectedAliases.clear(); void this.render(); });
+    this.root.querySelector('#ba-dup-btn')?.addEventListener('click', async () => {
+      const count = this.selectedAliases.size;
+      if (!count) return;
+      if (!confirm(`Duplicate ${count} selected alias(es)?`)) return;
+      const snap = structuredClone(this.cachedSnap);
+      snap.aliases = snap.aliases || [];
+      const existingNames = new Set<string>(snap.aliases.map((a: any) => String(a.name || '')));
+      for (const a of [...snap.aliases]) {
+        if (!this.selectedAliases.has(a.id)) continue;
+        const base = String(a.name || 'alias').replace(/\s+Copy\s+\d+$/i, '');
+        let n = 1;
+        while (existingNames.has(`${base} Copy ${n}`)) n++;
+        const nextName = `${base} Copy ${n}`;
+        existingNames.add(nextName);
+        snap.aliases.push({
+          ...structuredClone(a),
+          id: 'a-' + Math.random().toString(36).slice(2, 8),
+          name: nextName,
+        });
+      }
+      try {
+        await this.saveSnapshot(snap, `Duplicate ${count} aliases`);
+        this.selectedAliases.clear();
+        this.notify(`Duplicated ${count} alias(es).`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#save-alias-prof-btn')?.addEventListener('click', async () => {
+      const name = prompt('Profile name (e.g. "Qwen Flash" or "Nemochonk"):')?.trim();
+      if (!name) return;
+      const snap = structuredClone(this.cachedSnap);
+      const targets = (snap.aliases || []).filter((a: any) => this.selectedAliases.size === 0 || this.selectedAliases.has(a.id));
+      if (!targets.length) { this.notify('No aliases to save.', true); void this.render(); return; }
+      snap.alias_profiles = snap.alias_profiles || [];
+      const prof = {
+        id: 'prof-' + Math.random().toString(36).slice(2, 8),
+        name,
+        entries: targets.map((a: any) => ({
+          alias_id: a.id,
+          alias_name: a.name,
+          description: a.description || '',
+          model_id: a.model_id,
+          max_input_tokens: a.max_input_tokens || 0,
+          max_output_tokens: a.max_output_tokens || 0,
+          pinned: a.pinned !== false,
+          enabled: a.enabled !== false,
+          defaults: structuredClone(a.defaults || {}),
+          additional_params: a.additional_params ? structuredClone(a.additional_params) : undefined,
+          additional_params_mode: a.additional_params_mode || '',
+        })),
+      };
+      snap.alias_profiles.push(prof);
+      snap.active_alias_profile = prof.id;
+      try {
+        await this.saveSnapshot(snap, `Save alias profile ${name}`);
+        this.notify(`Saved profile "${name}" (${targets.length} aliases).`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-apply-prof]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.applyProf!;
+      const snap = structuredClone(this.cachedSnap);
+      const pf = (snap.alias_profiles || []).find((x: any) => x.id === id);
+      if (!pf) return;
+      if (!confirm(`Apply profile "${pf.name}" (${(pf.entries || []).length} aliases)? Aliases not in this profile will be removed.`)) return;
+      snap.aliases = (pf.entries || []).map((e: any) => {
+        const a: any = {
+          id: e.alias_id || ('a-' + Math.random().toString(36).slice(2, 8)),
+          name: e.alias_name || e.alias_id,
+          description: e.description || '',
+          model_id: e.model_id || '',
+          max_input_tokens: e.max_input_tokens || 0,
+          max_output_tokens: e.max_output_tokens || 0,
+          pinned: e.pinned !== false,
+          enabled: e.enabled !== false,
+          defaults: structuredClone(e.defaults || {}),
+        };
+        if (e.additional_params) a.additional_params = structuredClone(e.additional_params);
+        if (e.additional_params_mode) a.additional_params_mode = e.additional_params_mode;
+        return a;
+      });
+      snap.active_alias_profile = pf.id;
+      try {
+        await this.saveSnapshot(snap, `Apply alias profile ${pf.name}`);
+        this.notify(`Applied profile "${pf.name}".`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-update-prof]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.updateProf!;
+      const snap = structuredClone(this.cachedSnap);
+      const pf = (snap.alias_profiles || []).find((x: any) => x.id === id);
+      if (!pf) return;
+      const targets = (snap.aliases || []).filter((a: any) => this.selectedAliases.size === 0 || this.selectedAliases.has(a.id));
+      if (!targets.length) { this.notify('No aliases to update profile from.', true); void this.render(); return; }
+      if (!confirm(`Update profile "${pf.name}" with current ${targets.length} alias(es)?`)) return;
+      pf.entries = targets.map((a: any) => ({
+        alias_id: a.id,
+        alias_name: a.name,
+        description: a.description || '',
+        model_id: a.model_id,
+        max_input_tokens: a.max_input_tokens || 0,
+        max_output_tokens: a.max_output_tokens || 0,
+        pinned: a.pinned !== false,
+        enabled: a.enabled !== false,
+        defaults: structuredClone(a.defaults || {}),
+        additional_params: a.additional_params ? structuredClone(a.additional_params) : undefined,
+        additional_params_mode: a.additional_params_mode || '',
+      }));
+      try {
+        await this.saveSnapshot(snap, `Update alias profile ${pf.name}`);
+        this.notify(`Updated profile "${pf.name}" (${targets.length} aliases).`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-rename-prof]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.renameProf!;
+      const snap = structuredClone(this.cachedSnap);
+      const pf = (snap.alias_profiles || []).find((x: any) => x.id === id);
+      if (!pf) return;
+      const next = prompt(`Rename profile "${pf.name}" to:`, pf.name)?.trim();
+      if (!next || next === pf.name) return;
+      pf.name = next;
+      try {
+        await this.saveSnapshot(snap, `Rename alias profile to ${next}`);
+        this.notify(`Renamed profile to "${next}".`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-prof]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.delProf!;
+      const snap = structuredClone(this.cachedSnap);
+      const pf = (snap.alias_profiles || []).find((x: any) => x.id === id);
+      if (!confirm(`Delete alias profile "${pf?.name || id}"?`)) return;
+      snap.alias_profiles = (snap.alias_profiles || []).filter((x: any) => x.id !== id);
+      if (snap.active_alias_profile === id) snap.active_alias_profile = '';
+      try {
+        await this.saveSnapshot(snap, `Delete alias profile ${id}`);
+        this.notify(`Deleted profile "${pf?.name || id}".`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelector('#batch-alias-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const count = this.selectedAliases.size;
+      if (!count) return;
+      const modelID = (this.root.querySelector('#ba-model') as HTMLSelectElement).value;
+      const maxOutRaw = (this.root.querySelector('#ba-maxout') as HTMLInputElement).value.trim();
+      const tempRaw = (this.root.querySelector('#ba-temp') as HTMLInputElement).value.trim();
+      const topPRaw = (this.root.querySelector('#ba-topp') as HTMLInputElement).value.trim();
+      const effort = (this.root.querySelector('#ba-effort') as HTMLSelectElement).value;
+      const budgetRaw = (this.root.querySelector('#ba-budget') as HTMLInputElement).value.trim();
+      const presRaw = (this.root.querySelector('#ba-pres') as HTMLInputElement).value.trim();
+      const topKRaw = (this.root.querySelector('#ba-topk') as HTMLInputElement).value.trim();
+      const minPRaw = (this.root.querySelector('#ba-minp') as HTMLInputElement).value.trim();
+      const repRaw = (this.root.querySelector('#ba-rep') as HTMLInputElement).value.trim();
+      const changed: string[] = [];
+      if (modelID) changed.push(`model=${modelID}`);
+      if (maxOutRaw !== '') changed.push(`max_out=${maxOutRaw}`);
+      if (tempRaw !== '') changed.push(`temp=${tempRaw}`);
+      if (topPRaw !== '') changed.push(`top_p=${topPRaw}`);
+      if (effort) changed.push(`effort=${effort}`);
+      if (budgetRaw !== '') changed.push(`budget=${budgetRaw}`);
+      if (presRaw !== '') changed.push(`presence=${presRaw}`);
+      if (topKRaw !== '') changed.push(`top_k=${topKRaw}`);
+      if (minPRaw !== '') changed.push(`min_p=${minPRaw}`);
+      if (repRaw !== '') changed.push(`rep_penalty=${repRaw}`);
+      if (!changed.length) { this.notify('Fill at least one field to batch update.', true); void this.render(); return; }
+      if (!confirm(`Update ${count} selected alias(es) with: ${changed.join(', ')}?`)) return;
+      const snap = structuredClone(this.cachedSnap);
+      for (const a of snap.aliases || []) {
+        if (!this.selectedAliases.has(a.id)) continue;
+        if (modelID) a.model_id = modelID;
+        if (maxOutRaw !== '') a.max_output_tokens = Number(maxOutRaw) || 0;
+        a.defaults = a.defaults || {};
+        if (tempRaw !== '') a.defaults.temperature = Number(tempRaw);
+        if (topPRaw !== '') a.defaults.top_p = Number(topPRaw);
+        if (effort) a.defaults.reasoning_effort = effort;
+        if (budgetRaw !== '') a.defaults.reasoning_budget_tokens = Number(budgetRaw) || 0;
+        if (presRaw !== '') a.defaults.presence_penalty = Number(presRaw);
+        if (topKRaw !== '') a.defaults.top_k = Number(topKRaw);
+        if (minPRaw !== '') a.defaults.min_p = Number(minPRaw);
+        if (repRaw !== '') a.defaults.repetition_penalty = Number(repRaw);
+      }
+      try {
+        await this.saveSnapshot(snap, `Batch update ${count} aliases`);
+        this.selectedAliases.clear();
+        this.notify(`Updated ${count} alias(es).`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
     this.root.querySelectorAll('button[data-del-alias]').forEach((b) => b.addEventListener('click', async () => {
       const id = (b as HTMLElement).dataset.delAlias!;
       if (!confirm(`Delete alias "${id}"?`)) return;
@@ -3334,8 +3714,15 @@ export class RouteLLMApp {
       }
       snap.aliases = snap.aliases || [];
       const idx = snap.aliases.findIndex((x: any) => x.id === item.id);
-      if (idx >= 0) snap.aliases[idx] = { ...snap.aliases[idx], ...item };
-      else snap.aliases.push(item);
+      if (idx >= 0) {
+        const merged = { ...snap.aliases[idx], ...item };
+        if (additionalParams === undefined) {
+          delete merged.additional_params;
+        }
+        snap.aliases[idx] = merged;
+      } else {
+        snap.aliases.push(item);
+      }
       try {
         await this.saveSnapshot(snap, `Save alias ${item.name}`);
         this.editingAlias = null;

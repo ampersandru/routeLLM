@@ -347,6 +347,48 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request, 
 			qTimeout = 840 * time.Second
 		}
 		lease, queueDur, err = h.adm.Acquire(r.Context(), dec.GroupID, ident.AppID, qTimeout)
+		// If the primary group is circuit-open (or queue full) on a virtual model, automatically fail over
+		// to the first capable non-circuit-open candidate (e.g. 5060ti:vision when strata is down).
+		if err != nil && dec.IsVirtual && dec.Virtual != nil && (errors.Is(err, admission.ErrCircuitOpen) || errors.Is(err, admission.ErrQueueFull)) {
+			for _, candName := range dec.Virtual.Candidates {
+				if candName == dec.AliasName {
+					continue
+				}
+				candAlias, okA := snap.FindAliasByName(candName)
+				if !okA || !candAlias.Enabled {
+					continue
+				}
+				candModel, okM := snap.FindModel(candAlias.ModelID)
+				if !okM {
+					continue
+				}
+				if facts.HasMedia && !candModel.Capabilities.Vision {
+					continue
+				}
+				if facts.HasTools && !candModel.Capabilities.Tools {
+					continue
+				}
+				candEP, okE := snap.FindEndpoint(candModel.EndpointID)
+				if !okE || !candEP.Enabled || candEP.GroupID == dec.GroupID {
+					continue
+				}
+				altLease, altQDur, altErr := h.adm.Acquire(r.Context(), candEP.GroupID, ident.AppID, qTimeout)
+				if altErr == nil && altLease != nil {
+					lease = altLease
+					queueDur = altQDur
+					err = nil
+					dec.ChosenAlias = candAlias
+					dec.ChosenModel = candModel
+					dec.ChosenEP = candEP
+					dec.AliasName = candAlias.Name
+					dec.EndpointID = candEP.ID
+					dec.GroupID = candEP.GroupID
+					dec.UpstreamModel = candModel.UpstreamModel
+					dec.MatchedRules = append(dec.MatchedRules, "auto_failover:"+candAlias.Name)
+					break
+				}
+			}
+		}
 		if err != nil {
 			status := http.StatusServiceUnavailable
 			errClass := "queue_timeout"
@@ -466,10 +508,12 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request, 
 	resp, err := client.Do(upReq)
 	connectDur := time.Since(connectStart)
 
-	// Pre-header automatic failover for virtual models: if the primary fails to connect or returns 5xx
-	// BEFORE any response headers/body are sent to the client, try the next eligible candidate alias.
+	// Pre-header automatic failover for virtual models: if the primary fails to connect, returns 5xx,
+	// 404 (e.g. model swapped/unloaded on upstream), or 429 BEFORE any response headers/body are sent
+	// to the client, try the next eligible candidate alias.
 	retryCount := 0
-	if dec.IsVirtual && dec.Virtual != nil && (err != nil || resp.StatusCode >= 500) && !errors.Is(r.Context().Err(), context.Canceled) {
+	var failedAttempts []AttemptRecord
+	if dec.IsVirtual && dec.Virtual != nil && (err != nil || resp.StatusCode >= 500 || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusTooManyRequests) && !errors.Is(r.Context().Err(), context.Canceled) {
 		firstGroup := dec.GroupID
 		h.adm.RecordFailure(firstGroup)
 		for _, candName := range dec.Virtual.Candidates {
@@ -531,22 +575,20 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request, 
 			altStart := time.Now()
 			altResp, altDoErr := altClient.Do(altReq)
 			connectDur = time.Since(altStart)
-			// Persist failed attempt record
-			if h.recorder != nil {
-				errCls := "upstream_connect_error"
-				sc := 0
-				if resp != nil {
-					sc = resp.StatusCode
-					errCls = fmt.Sprintf("http_%d", sc)
-				}
-				h.recorder.RecordAttempt(AttemptRecord{
-					ID: newID("att"), RequestID: reqID, AttemptNum: retryCount,
-					EndpointID: dec.EndpointID, BackendGroup: dec.GroupID, UpstreamModel: dec.UpstreamModel,
-					AliasName: dec.AliasName, StartedAt: attStart.Format(time.RFC3339Nano),
-					FinishedAt: time.Now().UTC().Format(time.RFC3339Nano), StatusCode: sc,
-					ErrorClass: errCls, DecisionReason: "failed_over_to_" + candAlias.Name,
-				})
+			// Buffer failed attempt record so it is persisted AFTER the parent requests row (prevents FK rollback).
+			errCls := "upstream_connect_error"
+			sc := 0
+			if resp != nil {
+				sc = resp.StatusCode
+				errCls = fmt.Sprintf("http_%d", sc)
 			}
+			failedAttempts = append(failedAttempts, AttemptRecord{
+				ID: newID("att"), RequestID: reqID, AttemptNum: retryCount,
+				EndpointID: dec.EndpointID, BackendGroup: dec.GroupID, UpstreamModel: dec.UpstreamModel,
+				AliasName: dec.AliasName, StartedAt: attStart.Format(time.RFC3339Nano),
+				FinishedAt: time.Now().UTC().Format(time.RFC3339Nano), StatusCode: sc,
+				ErrorClass: errCls, DecisionReason: "failed_over_to_" + candAlias.Name,
+			})
 			// Switch active lease & decision to fallback candidate.
 			lease.Release()
 			lease = altLease
@@ -557,6 +599,7 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request, 
 			dec.EndpointID = candEP.ID
 			dec.GroupID = candEP.GroupID
 			dec.UpstreamModel = candModel.UpstreamModel
+			dec.MatchedRules = append(dec.MatchedRules, "auto_failover:"+candAlias.Name)
 			resp = altResp
 			err = altDoErr
 			attStart = altStart.UTC()
@@ -608,7 +651,7 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request, 
 		}
 		rec.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		rec.TotalMS = time.Since(reqStart).Milliseconds()
-		h.persist(rec, attID, attStart, dec, queueDur, connectDur, "upstream_error")
+		h.persist(rec, attID, attStart, dec, queueDur, connectDur, "upstream_error", failedAttempts...)
 		return
 	}
 	defer resp.Body.Close()
@@ -673,7 +716,7 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request, 
 		tps := float64(*rec.OutputTokens) / (float64(rec.DecodeMS) / 1000.0)
 		rec.DecodeTPS = &tps
 	}
-	h.persist(rec, attID, attStart, dec, queueDur, connectDur, rec.ErrorClass)
+	h.persist(rec, attID, attStart, dec, queueDur, connectDur, rec.ErrorClass, failedAttempts...)
 }
 
 func (h *Handler) streamSSE(
@@ -873,7 +916,7 @@ func (h *Handler) UnloadEndpoint(ctx context.Context, endpointID string) error {
 	return nil
 }
 
-func (h *Handler) persist(rec RequestRecord, attID string, attStart time.Time, dec *router.Decision, qDur, cDur time.Duration, errClass string) {
+func (h *Handler) persist(rec RequestRecord, attID string, attStart time.Time, dec *router.Decision, qDur, cDur time.Duration, errClass string, failedAttempts ...AttemptRecord) {
 	if h.OnTokenUsage != nil {
 		var tot int64
 		if rec.InputTokens != nil {
@@ -890,10 +933,13 @@ func (h *Handler) persist(rec RequestRecord, attID string, attStart time.Time, d
 		return
 	}
 	h.recorder.RecordRequest(rec)
+	for _, fa := range failedAttempts {
+		h.recorder.RecordAttempt(fa)
+	}
 	h.recorder.RecordAttempt(AttemptRecord{
 		ID:             attID,
 		RequestID:      rec.ID,
-		AttemptNum:     1,
+		AttemptNum:     len(failedAttempts) + 1,
 		EndpointID:     dec.EndpointID,
 		BackendGroup:   dec.GroupID,
 		UpstreamModel:  dec.UpstreamModel,

@@ -11,6 +11,27 @@ import (
 
 // Snapshot is an immutable, validated configuration snapshot.
 // Active requests retain a pointer to the snapshot active when they arrived.
+// AliasProfile stores a named snapshot of alias parameters so operators can switch model configs cleanly.
+type AliasProfile struct {
+	ID      string                  `json:"id" yaml:"id"`
+	Name    string                  `json:"name" yaml:"name"`
+	Entries []AliasProfileEntry     `json:"entries" yaml:"entries"`
+}
+
+type AliasProfileEntry struct {
+	AliasID              string          `json:"alias_id" yaml:"alias_id"`
+	AliasName            string          `json:"alias_name,omitempty" yaml:"alias_name,omitempty"`
+	Description          string          `json:"description,omitempty" yaml:"description,omitempty"`
+	ModelID              string          `json:"model_id,omitempty" yaml:"model_id,omitempty"`
+	MaxInputTokens       int             `json:"max_input_tokens,omitempty" yaml:"max_input_tokens,omitempty"`
+	MaxOutputTokens      int             `json:"max_output_tokens,omitempty" yaml:"max_output_tokens,omitempty"`
+	Pinned               *bool           `json:"pinned,omitempty" yaml:"pinned,omitempty"`
+	Enabled              *bool           `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Defaults             map[string]any  `json:"defaults,omitempty" yaml:"defaults,omitempty"`
+	AdditionalParams     map[string]any  `json:"additional_params,omitempty" yaml:"additional_params,omitempty"`
+	AdditionalParamsMode string          `json:"additional_params_mode,omitempty" yaml:"additional_params_mode,omitempty"`
+}
+
 type Snapshot struct {
 	Version    int64           `json:"version" yaml:"version"`
 	UpdatedAt  time.Time       `json:"updated_at" yaml:"updated_at"`
@@ -25,8 +46,10 @@ type Snapshot struct {
 	Groups     []GroupConfig   `json:"groups" yaml:"groups"`
 	Endpoints  []Endpoint      `json:"endpoints" yaml:"endpoints"`
 	Models     []RealModel     `json:"models" yaml:"models"`
-	Aliases    []Alias         `json:"aliases" yaml:"aliases"`
-	Virtuals   []VirtualModel  `json:"virtual_models" yaml:"virtual_models"`
+	Aliases             []Alias        `json:"aliases" yaml:"aliases"`
+	AliasProfiles       []AliasProfile `json:"alias_profiles,omitempty" yaml:"alias_profiles,omitempty"`
+	ActiveAliasProfile  string         `json:"active_alias_profile,omitempty" yaml:"active_alias_profile,omitempty"`
+	Virtuals            []VirtualModel `json:"virtual_models" yaml:"virtual_models"`
 	Rules      []RoutingRule   `json:"routing_rules" yaml:"routing_rules"`
 }
 
@@ -278,6 +301,7 @@ type RoutingRule struct {
 	Days             string `json:"days,omitempty" yaml:"days,omitempty"`                             // all | weekdays | weekends | csv
 	MatchRequestType string `json:"match_request_type,omitempty" yaml:"match_request_type,omitempty"` // chat | image | tools | embed | rerank | decision
 	MatchGroupBusy   string `json:"match_group_busy,omitempty" yaml:"match_group_busy,omitempty"`     // optional group_id that must be busy
+	MatchOnFailure   bool   `json:"match_on_failure,omitempty" yaml:"match_on_failure,omitempty"`     // true = match during failover / 503
 	HasMedia         *bool  `json:"has_media,omitempty" yaml:"has_media,omitempty"`
 	HasTools    *bool  `json:"has_tools,omitempty" yaml:"has_tools,omitempty"`
 	MinBytes    int64  `json:"min_bytes,omitempty" yaml:"min_bytes,omitempty"`

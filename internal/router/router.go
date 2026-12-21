@@ -52,6 +52,7 @@ type RequestFacts struct {
 	PayloadBytes int64
 	RequestType  string          // chat | image | tools | embed | rerank | decision
 	BusyGroups   map[string]bool // optional simulator override: groups treated as busy
+	OnFailure    bool            // true when evaluating failover after an upstream error / 503
 	HasMedia     bool
 	HasTools     bool
 	AllowedSet   map[string]bool // nil = allow all (e.g. simulator)
@@ -197,6 +198,9 @@ func Plan(
 			}
 		}
 		if r.MatchGroupBusy != "" && !isGroupBusy(adm, facts, r.MatchGroupBusy) {
+			continue
+		}
+		if r.MatchOnFailure && !facts.OnFailure {
 			continue
 		}
 		if r.HasMedia != nil && *r.HasMedia != facts.HasMedia {

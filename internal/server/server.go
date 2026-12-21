@@ -869,52 +869,56 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, sess store.
 		return
 	}
 	snap := s.snap.Load()
-	// Build per-model pricing map from RealModels (fallback to 0 if unpriced).
-	type pricePair struct{ in, out float64 }
+	// Build per-model pricing map keyed by both UpstreamModel and Model ID.
+	type pricePair struct {
+		in, out float64
+		label   string
+	}
 	prices := map[string]pricePair{}
 	for _, m := range snap.Models {
-		prices[m.UpstreamModel] = pricePair{in: m.PriceInPerMTok, out: m.PriceOutPerMTok}
-	}
-	// Map alias name -> (endpoint_id, pricing).
-	type aliasMeta struct {
-		epID string
-		p    pricePair
-	}
-	aliasInfo := map[string]aliasMeta{}
-	for _, a := range snap.Aliases {
-		if m, ok := snap.FindModel(a.ModelID); ok {
-			aliasInfo[a.Name] = aliasMeta{
-				epID: m.EndpointID,
-				p:    pricePair{in: m.PriceInPerMTok, out: m.PriceOutPerMTok},
-			}
+		lbl := m.UpstreamModel
+		if lbl == "" {
+			lbl = m.ID
 		}
+		pp := pricePair{in: m.PriceInPerMTok, out: m.PriceOutPerMTok, label: lbl}
+		if m.UpstreamModel != "" {
+			prices[m.UpstreamModel] = pp
+		}
+		prices[m.ID] = pp
 	}
-	type epSaving struct {
+	type modelSaving struct {
 		Key          string  `json:"key"`
 		Requests     int64   `json:"requests"`
 		InputTokens  int64   `json:"input_tokens"`
 		OutputTokens int64   `json:"output_tokens"`
 		SavingsUSD   float64 `json:"savings_usd"`
 	}
-	epSavMap := map[string]*epSaving{}
+	savMap := map[string]*modelSaving{}
 	var totalSavings float64
-	for _, g := range sum.ByAlias {
-		if meta, ok := aliasInfo[g.Key]; ok {
-			sUSD := (float64(g.InputTokens)/1_000_000)*meta.p.in + (float64(g.OutputTokens)/1_000_000)*meta.p.out
-			totalSavings += sUSD
-			es, exists := epSavMap[meta.epID]
-			if !exists {
-				es = &epSaving{Key: meta.epID}
-				epSavMap[meta.epID] = es
-			}
-			es.Requests += g.Requests
-			es.InputTokens += g.InputTokens
-			es.OutputTokens += g.OutputTokens
-			es.SavingsUSD += sUSD
+	for _, g := range sum.ByModel {
+		key := g.Key
+		if key == "" {
+			continue
 		}
+		pp := prices[key]
+		lbl := key
+		if pp.label != "" {
+			lbl = pp.label
+		}
+		sUSD := (float64(g.InputTokens)/1_000_000)*pp.in + (float64(g.OutputTokens)/1_000_000)*pp.out
+		totalSavings += sUSD
+		ms, exists := savMap[lbl]
+		if !exists {
+			ms = &modelSaving{Key: lbl}
+			savMap[lbl] = ms
+		}
+		ms.Requests += g.Requests
+		ms.InputTokens += g.InputTokens
+		ms.OutputTokens += g.OutputTokens
+		ms.SavingsUSD += sUSD
 	}
-	epSavings := make([]epSaving, 0, len(epSavMap))
-	for _, v := range epSavMap {
+	epSavings := make([]modelSaving, 0, len(savMap))
+	for _, v := range savMap {
 		epSavings = append(epSavings, *v)
 	}
 	sum.EstimatedCostUSD = totalSavings
@@ -1288,6 +1292,7 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request, sess sto
 		PayloadBytes int64          `json:"payload_bytes"`
 		RequestType  string         `json:"request_type"`
 		BusyGroups   []string       `json:"busy_groups"`
+		OnFailure    bool           `json:"on_failure"`
 		HasMedia     bool           `json:"has_media"`
 		HasTools     bool           `json:"has_tools"`
 		ClientParams map[string]any `json:"client_params"`
@@ -1326,6 +1331,7 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request, sess sto
 		PayloadBytes: body.PayloadBytes,
 		RequestType:  reqType,
 		BusyGroups:   busyMap,
+		OnFailure:    body.OnFailure,
 		HasMedia:     hasMedia,
 		HasTools:     hasTools,
 	})

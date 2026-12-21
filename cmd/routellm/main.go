@@ -24,7 +24,7 @@ import (
 	"github.com/routellm/routellm/internal/telemetry"
 )
 
-var Version = "1.8.1"
+var Version = "1.9.8"
 
 func main() {
 	cmd := "serve"

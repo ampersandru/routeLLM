@@ -200,8 +200,8 @@ body { padding-bottom: 28px; }
 }
 .wp-scroll { max-height: 55vh; overflow-y: auto; padding-right: 4px; }
 @keyframes flowPulse {
-  0% { background-position: 0% 50%; }
-  100% { background-position: 200% 50%; }
+  0% { background-position: 200% 50%; }
+  100% { background-position: 0% 50%; }
 }
 @keyframes simPop {
   0% { opacity: 0; transform: translateY(6px) scale(0.97); }

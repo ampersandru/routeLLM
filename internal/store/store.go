@@ -461,6 +461,7 @@ func (s *Store) writeBatch(items []logItem) error {
 	}
 	defer attStmt.Close()
 
+	// Pass 1: insert all parent request rows before any attempt rows so foreign keys never fail.
 	for _, it := range items {
 		if it.req != nil {
 			r := it.req
@@ -482,6 +483,9 @@ func (s *Store) writeBatch(items []logItem) error {
 				return err
 			}
 		}
+	}
+	// Pass 2: insert child attempt rows.
+	for _, it := range items {
 		if it.att != nil {
 			a := it.att
 			_, err = attStmt.Exec(
@@ -994,7 +998,7 @@ func (s *Store) ComputeStats(f RequestFilter) (StatsSummary, error) {
 	where, args := buildWhere(f)
 	var st StatsSummary
 
-	rows, err := s.db.Query(`SELECT status_class, state, total_ms, ttft_router_ms, input_tokens, cached_tokens, output_tokens, prefill_tps, decode_tps, app_name, public_model, virtual_model, resolved_alias, endpoint_id
+	rows, err := s.db.Query(`SELECT status_class, state, total_ms, ttft_router_ms, input_tokens, cached_tokens, output_tokens, prefill_tps, decode_tps, app_name, COALESCE(NULLIF(upstream_model, ''), public_model), virtual_model, resolved_alias, endpoint_id
 		FROM requests`+where, args...)
 	if err != nil {
 		return st, err
