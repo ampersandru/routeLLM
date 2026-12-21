@@ -196,6 +196,7 @@ type Endpoint struct {
 	TLSInsecureSkip    bool   `json:"tls_insecure_skip" yaml:"tls_insecure_skip"`
 	SupportsUnload     bool   `json:"supports_unload" yaml:"supports_unload"`
 	UnloadPath         string `json:"unload_path,omitempty" yaml:"unload_path,omitempty"`
+	UnloadIdleSec      int    `json:"unload_idle_sec,omitempty" yaml:"unload_idle_sec,omitempty"`
 	StatusPath         string `json:"status_path,omitempty" yaml:"status_path,omitempty"`
 	HealthPath         string `json:"health_path,omitempty" yaml:"health_path,omitempty"`
 	HealthCheckEnabled bool   `json:"health_check_enabled" yaml:"health_check_enabled"`
@@ -274,8 +275,10 @@ type RoutingRule struct {
 	MatchModel  string `json:"match_model,omitempty" yaml:"match_model,omitempty"`   // prefix or exact
 	TimeFrom    string `json:"time_from,omitempty" yaml:"time_from,omitempty"`       // HH:MM (24h local/server time)
 	TimeTo      string `json:"time_to,omitempty" yaml:"time_to,omitempty"`           // HH:MM (24h; supports overnight e.g. 22:00-06:00)
-	Days        string `json:"days,omitempty" yaml:"days,omitempty"`                 // all | weekdays | weekends
-	HasMedia    *bool  `json:"has_media,omitempty" yaml:"has_media,omitempty"`
+	Days             string `json:"days,omitempty" yaml:"days,omitempty"`                             // all | weekdays | weekends | csv
+	MatchRequestType string `json:"match_request_type,omitempty" yaml:"match_request_type,omitempty"` // chat | image | tools | embed | rerank | decision
+	MatchGroupBusy   string `json:"match_group_busy,omitempty" yaml:"match_group_busy,omitempty"`     // optional group_id that must be busy
+	HasMedia         *bool  `json:"has_media,omitempty" yaml:"has_media,omitempty"`
 	HasTools    *bool  `json:"has_tools,omitempty" yaml:"has_tools,omitempty"`
 	MinBytes    int64  `json:"min_bytes,omitempty" yaml:"min_bytes,omitempty"`
 	Action      string `json:"action" yaml:"action"` // prefer_primary | prefer_secondary | pin_primary | pin_secondary | skip_secondary | route_alias | route_group

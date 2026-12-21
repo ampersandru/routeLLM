@@ -51,7 +51,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.7.4';
+  private appVersion = '1.8.0';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
@@ -1020,8 +1020,9 @@ export class RouteLLMApp {
           <div class="field"><label>API Key (saved encrypted in DB — optional)</label><input id="ep-apikey" type="password" value="" placeholder="${item.has_api_key ? '•••••••• (saved; enter new to replace)' : 'Paste upstream API key here'}" /></div>
           <div class="field"><label>API Key Ref fallback (env:VAR or file:/path)</label><input id="ep-keyref" value="${esc(item.api_key_ref || '')}" placeholder="optional fallback" /></div>
           <div class="field"><label>Min Free VRAM MiB (wake guard)</label><input id="ep-vram" type="number" value="${item.min_free_vram_mib ?? 15360}" /></div>
-          <div class="field"><label>Unload Path</label><input id="ep-unload-path" value="${esc(item.unload_path || '')}" placeholder="/v1/unload" /></div>
           <div class="field"><label>Health Check Interval (min)</label><input id="ep-hc-min" type="number" min="1" value="${item.health_check_min || 5}" /></div>
+          <div class="field" id="ep-unload-path-wrap" style="${item.supports_unload ? '' : 'display:none;'}"><label>Unload Path</label><input id="ep-unload-path" value="${esc(item.unload_path || '')}" placeholder="/v1/unload" /></div>
+          <div class="field" id="ep-unload-sec-wrap" style="${item.supports_unload ? '' : 'display:none;'}"><label>Unload Idle Time (sec)</label><input id="ep-unload-sec" type="number" min="0" value="${item.unload_idle_sec ?? 0}" placeholder="e.g. 300" /></div>
           <div class="row" style="align-items:flex-end;padding-bottom:10px;grid-column:1 / -1;">
             <label><input id="ep-enabled" type="checkbox" ${item.enabled !== false ? 'checked' : ''} /> Enabled</label>
             <label><input id="ep-hc-enabled" type="checkbox" ${item.health_check_enabled ? 'checked' : ''} /> Health Check (alive alert)</label>
@@ -1054,7 +1055,7 @@ export class RouteLLMApp {
               </div>
             </div>
             <div class="hero-sub mt">ID: ${esc(ep.id)} · Base URL: ${esc(ep.base_url)}</div>
-            <div class="hero-sub">Group: ${esc(ep.group_id)} · Key: ${ep.has_api_key ? '<span class="pill ok">saved (encrypted)</span>' : esc(ep.api_key_ref || 'none')} · VRAM guard: ${ep.require_vram_to_wake ? `on (${ep.min_free_vram_mib || 15360} MiB)` : 'off'} · Check: ${ep.health_check_enabled ? `every ${ep.health_check_min || 5}m` : 'off'}</div>
+            <div class="hero-sub">Group: ${esc(ep.group_id)} · Key: ${ep.has_api_key ? '<span class="pill ok">saved (encrypted)</span>' : esc(ep.api_key_ref || 'none')} · VRAM guard: ${ep.require_vram_to_wake ? `on (${ep.min_free_vram_mib || 15360} MiB)` : 'off'} · Check: ${ep.health_check_enabled ? `every ${ep.health_check_min || 5}m` : 'off'}${ep.supports_unload && ep.unload_idle_sec ? ` · Unload: ${ep.unload_idle_sec}s` : ''}</div>
             <div class="row mt">
               <button class="btn sm" data-discover="${esc(ep.id)}">Discover /v1/models</button>
               ${ep.supports_unload ? `<button class="btn sm danger" data-unload="${esc(ep.id)}">Unload</button>` : ''}
@@ -1186,10 +1187,6 @@ export class RouteLLMApp {
           return `<form id="alias-form" class="grid-3">
             <div class="field"><label>Public Alias Name</label><input id="a-name" required value="${esc(item.name || '')}" placeholder="3090:custom" /></div>
             <div class="field"><label>Model: ID (Upstream Model)</label><select id="a-model">${mods.map((m) => `<option value="${esc(m.id)}" ${item.model_id === m.id ? 'selected' : ''}>${esc(m.id)} (${esc(m.upstream_model)})</option>`).join('')}</select></div>
-            <div class="field"><label>Swift Profile (Basalt only)</label><select id="a-swift">
-              <option value="">none</option>
-              ${['thinking', 'thinking-quick', 'thinking-tools', 'thinking-coding'].map((p) => `<option value="${p}" ${item.swift_profile === p ? 'selected' : ''}>${p}</option>`).join('')}
-            </select></div>
             <div class="field"><label>Max Output Tokens</label><input id="a-maxout" type="number" value="${item.max_output_tokens ?? 16384}" /></div>
             <div class="field"><label>Temperature</label><input id="a-temp" type="number" step="0.05" value="${d.temperature ?? 0.7}" /></div>
             <div class="field"><label>Top P</label><input id="a-topp" type="number" step="0.05" value="${d.top_p ?? 0.8}" /></div>
@@ -1223,7 +1220,7 @@ export class RouteLLMApp {
         ${ea && ea._isNew ? `<div class="card mb"><div class="card-title"><span>Add Alias</span></div>${buildAliasForm(ea)}</div>` : ''}
         <div class="card">
           <div class="table-wrap"><table>
-            <thead><tr><th>Name</th><th>Model: ID (Upstream Model)</th><th>Pinned</th><th>Swift Profile</th><th>Max Out</th><th>Params</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
+            <thead><tr><th>Name</th><th>Model: ID (Upstream Model)</th><th>Pinned</th><th>Max Out</th><th>Params</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
             <tbody>${aliases.map((a: any) => {
               const d = a.defaults || {};
               const ap = a.additional_params || {};
@@ -1238,11 +1235,10 @@ export class RouteLLMApp {
                 <td><strong>${esc(a.name)}</strong></td>
                 <td>${esc(modelLabel(a.model_id))}</td>
                 <td>${a.pinned ? '<span class="pill accent">pinned</span>' : 'auto'}</td>
-                <td>${esc(a.swift_profile || '—')}</td>
                 <td>${a.max_output_tokens || '—'}</td>
                 <td>t=${d.temperature ?? '—'} p=${d.top_p ?? '—'} k=${d.top_k ?? '—'} eff=${d.reasoning_effort ?? '—'} b=${d.reasoning_budget_tokens ?? '—'}${espTag}${extraTag}</td>
                 ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-alias="${esc(a.id)}">Edit</button> <button class="btn sm danger" data-del-alias="${esc(a.id)}">Delete</button></div></td>` : ''}
-              </tr>${isEditing ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 7 : 6}">${buildAliasForm(ea)}</td></tr>` : ''}`;
+              </tr>${isEditing ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 6 : 5}">${buildAliasForm(ea)}</td></tr>` : ''}`;
             }).join('')}</tbody>
           </table></div>
         </div>`;
@@ -1284,6 +1280,8 @@ export class RouteLLMApp {
             `<button type="button" class="month-chip ${daySet.has(k) ? 'on' : ''}" data-rb-day="${kind}:${i}:${k}">${lbl}</button>`
           ).join('');
           body = `<strong>Days</strong> <button type="button" class="btn sm ${curVal === 'weekdays' ? 'primary' : ''}" data-rb-daypreset="${kind}:${i}:weekdays">Weekdays</button> <button type="button" class="btn sm ${curVal === 'weekends' ? 'primary' : ''}" data-rb-daypreset="${kind}:${i}:weekends">Weekends</button> <div class="month-chips">${chips}</div>`;
+        } else if (b.type === 'request_type') {
+          body = `<strong>Request type</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value">${[['chat','Chat'],['image','Image / Vision'],['tools','Tools'],['embed','Embedding'],['rerank','Rerank'],['decision','Decision']].map(([k, lbl]) => `<option value="${k}" ${b.value === k ? 'selected' : ''}>${lbl}</option>`).join('')}</select>`;
         } else if (b.type === 'bytes') {
           body = `<strong>Min payload bytes</strong> <input type="number" min="0" data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value" value="${b.value ?? 65536}" style="width:120px;" />`;
         } else if (b.type === 'group_busy') {
@@ -1301,12 +1299,15 @@ export class RouteLLMApp {
         const opts: Array<[string, string, string]> = this.rulePicker === 'trigger' ? [
           ['app', 'App', 'Trigger on requests from a specific app'],
           ['model', 'Model', 'Trigger on model name or prefix'],
+          ['request_type', 'Request type', 'Trigger on chat, image, tools, embed, rerank, or decision'],
           ['group_busy', 'Group busy', 'Trigger when a concurrency group is full'],
         ] : this.rulePicker === 'condition' ? [
           ['app', 'App equals', 'Only match a specific app'],
           ['model', 'Model prefix', 'Only match a model prefix'],
+          ['request_type', 'Request type', 'Match chat, image, tools, embed, rerank, or decision'],
+          ['group_busy', 'Group busy', 'Only match when a group is busy'],
           ['time', 'Time window', 'Between start and end HH:MM'],
-          ['days', 'Days', 'Weekdays or weekends only'],
+          ['days', 'Days', 'Weekdays, weekends, or specific days'],
           ['bytes', 'Min payload bytes', 'Payload size threshold'],
         ] : [
           ['route_alias', 'Route to Alias', 'Send directly to a specific alias'],
@@ -1356,6 +1357,8 @@ export class RouteLLMApp {
       const conds: string[] = [];
       if (r.match_app) conds.push(`App = ${r.match_app}`);
       if (r.match_model) conds.push(`Model ~ ${r.match_model}`);
+      if (r.match_request_type) conds.push(`Type = ${r.match_request_type}`);
+      if (r.match_group_busy) conds.push(`${r.match_group_busy} busy`);
       if (r.time_from && r.time_to) conds.push(`${r.time_from}–${r.time_to}`);
       if (r.days) conds.push(r.days);
       if (r.min_bytes > 0) conds.push(`>= ${r.min_bytes.toLocaleString()} B`);
@@ -1391,10 +1394,13 @@ export class RouteLLMApp {
           <div class="field"><label>Payload Size (bytes)</label><input id="sim-bytes" type="number" value="${this.simDraft?.payload_bytes ?? 1024}" /></div>
           <div class="field"><label>Date</label><input id="sim-date" type="date" value="${esc(this.simDraft?.date || curDate)}" /></div>
           <div class="field"><label>Time (24h)</label><input id="sim-time" type="time" value="${esc(this.simDraft?.time || curTime)}" /></div>
-          <div class="row" style="align-items:flex-end;padding-bottom:10px;">
-            <label><input id="sim-media" type="checkbox" ${this.simDraft?.has_media ? 'checked' : ''} /> Images</label>
-            <label><input id="sim-tools" type="checkbox" ${this.simDraft?.has_tools ? 'checked' : ''} /> Tools</label>
-            <button class="btn primary sm" type="submit">Simulate</button>
+          <div class="field"><label>Request Type</label><select id="sim-reqtype">
+            ${[['chat','Chat'],['image','Image / Vision'],['tools','Tools'],['embed','Embedding'],['rerank','Rerank'],['decision','Decision']].map(([k, lbl]) => `<option value="${k}" ${(this.simDraft?.request_type || 'chat') === k ? 'selected' : ''}>${lbl}</option>`).join('')}
+          </select></div>
+          <div class="row" style="grid-column:1 / -1;gap:12px;flex-wrap:wrap;align-items:center;">
+            <span class="muted" style="font-size:11px;">Simulate Busy Groups:</span>
+            ${groupIds.map((g) => `<label style="font-size:12px;"><input type="checkbox" data-sim-busy="${esc(g)}" ${(this.simDraft?.busy_groups || []).includes(g) ? 'checked' : ''} /> ${esc(g)}</label>`).join('') || '<span class="muted">none</span>'}
+            <button class="btn primary sm" type="submit" style="margin-left:auto;">Simulate</button>
           </div>
         </form>
         ${simAnimHTML}
@@ -2072,6 +2078,7 @@ export class RouteLLMApp {
     this.root.querySelectorAll('button[data-del-cred]').forEach((b) => {
       b.addEventListener('click', async () => {
         const id = (b as HTMLElement).dataset.delCred!;
+        if (!confirm('Permanently delete this API key? This cannot be undone.')) return;
         try {
           await api(`/api/v1/credentials/${id}`, { method: 'DELETE' });
           delete this.revealedKeys[id];
@@ -2094,6 +2101,7 @@ export class RouteLLMApp {
     this.root.querySelectorAll('button[data-del-rule]').forEach((b) => {
       b.addEventListener('click', async () => {
         const id = (b as HTMLElement).dataset.delRule!;
+        if (!confirm(`Delete routing rule "${id}"?`)) return;
         const snap = structuredClone(this.cachedSnap);
         snap.routing_rules = (snap.routing_rules || []).filter((r: any) => r.id !== id);
         try { await this.saveSnapshot(snap, `Delete rule ${id}`); } catch (err: any) { this.notify(err.message, true); }
@@ -2341,6 +2349,8 @@ export class RouteLLMApp {
         const conds: any[] = [];
         if (found.match_app) conds.push({ type: 'app', value: found.match_app });
         if (found.match_model) conds.push({ type: 'model', value: found.match_model });
+        if (found.match_request_type) conds.push({ type: 'request_type', value: found.match_request_type });
+        if (found.match_group_busy) conds.push({ type: 'group_busy', value: found.match_group_busy });
         if (found.time_from && found.time_to) conds.push({ type: 'time', from: found.time_from, to: found.time_to });
         if (found.days) conds.push({ type: 'days', value: found.days });
         if (found.min_bytes > 0) conds.push({ type: 'bytes', value: found.min_bytes });
@@ -2364,6 +2374,7 @@ export class RouteLLMApp {
         const blk: any = { type };
         if (type === 'time') { blk.from = '17:00'; blk.to = '21:00'; }
         else if (type === 'days') blk.value = 'weekdays';
+        else if (type === 'request_type') blk.value = 'chat';
         else if (type === 'bytes') blk.value = 65536;
         else blk.value = '';
         if (kind === 'trigger') (this.editingRule._triggers ||= []).push(blk);
@@ -2434,6 +2445,8 @@ export class RouteLLMApp {
         enabled: (this.root.querySelector('#rl-en') as HTMLInputElement).checked,
         match_app: '',
         match_model: '',
+        match_request_type: '',
+        match_group_busy: '',
         days: '',
         time_from: '',
         time_to: '',
@@ -2445,6 +2458,8 @@ export class RouteLLMApp {
       for (const b of [...(r._triggers || []), ...(r._conds || [])]) {
         if (b.type === 'app' && b.value) item.match_app = b.value;
         if (b.type === 'model' && b.value) item.match_model = b.value;
+        if (b.type === 'request_type' && b.value) item.match_request_type = b.value;
+        if (b.type === 'group_busy' && b.value) item.match_group_busy = b.value;
         if (b.type === 'time') { item.time_from = b.from || ''; item.time_to = b.to || ''; }
         if (b.type === 'days' && b.value) item.days = b.value;
         if (b.type === 'bytes' && b.value) item.min_bytes = Number(b.value) || 0;
@@ -2481,6 +2496,7 @@ export class RouteLLMApp {
     }));
     this.root.querySelectorAll('button[data-del-group]').forEach((b) => b.addEventListener('click', async () => {
       const id = (b as HTMLElement).dataset.delGroup!;
+      if (!confirm(`Delete concurrency group "${id}"?`)) return;
       const snap = structuredClone(this.cachedSnap);
       snap.groups = (snap.groups || []).filter((x: any) => x.id !== id);
       try { await this.saveSnapshot(snap, `Delete group ${id}`); this.notify(`Deleted group ${id}.`); } catch (err: any) { this.notify(err.message, true); }
@@ -2705,6 +2721,7 @@ export class RouteLLMApp {
     }));
     this.root.querySelectorAll('button[data-del-notif]').forEach((b) => b.addEventListener('click', async () => {
       const id = (b as HTMLElement).dataset.delNotif!;
+      if (!confirm(`Delete notification channel "${id}"?`)) return;
       const snap = structuredClone(this.cachedSnap);
       snap.notifications = snap.notifications || {};
       snap.notifications.channels = (snap.notifications.channels || []).filter((x: any) => x.id !== id);
@@ -2818,14 +2835,18 @@ export class RouteLLMApp {
     this.root.querySelector('#sim-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
+        const reqType = (this.root.querySelector('#sim-reqtype') as HTMLSelectElement).value;
+        const busyGroups = Array.from(this.root.querySelectorAll('input[data-sim-busy]:checked')).map((el) => (el as HTMLInputElement).dataset.simBusy!);
         this.simDraft = {
           model: (this.root.querySelector('#sim-model') as HTMLSelectElement).value,
           app_name: (this.root.querySelector('#sim-app') as HTMLSelectElement).value,
           date: (this.root.querySelector('#sim-date') as HTMLInputElement).value,
           time: (this.root.querySelector('#sim-time') as HTMLInputElement).value,
           payload_bytes: Number((this.root.querySelector('#sim-bytes') as HTMLInputElement).value) || 0,
-          has_media: (this.root.querySelector('#sim-media') as HTMLInputElement).checked,
-          has_tools: (this.root.querySelector('#sim-tools') as HTMLInputElement).checked,
+          request_type: reqType,
+          busy_groups: busyGroups,
+          has_media: reqType === 'image',
+          has_tools: reqType === 'tools',
         };
         this.simResult = await api('/api/v1/simulate', {
           method: 'POST',
@@ -2927,6 +2948,7 @@ export class RouteLLMApp {
     }));
     this.root.querySelectorAll('button[data-del-hlp]').forEach((b) => b.addEventListener('click', async () => {
       const id = (b as HTMLElement).dataset.delHlp!;
+      if (!confirm(`Delete helper node "${id}"?`)) return;
       const snap = structuredClone(this.cachedSnap);
       snap.helpers = (snap.helpers || []).filter((x: any) => x.id !== id);
       try { await this.saveSnapshot(snap, `Delete helper ${id}`); } catch (err: any) { this.notify(err.message, true); }
@@ -3008,6 +3030,7 @@ export class RouteLLMApp {
     }));
     this.root.querySelectorAll('button[data-del-ep]').forEach((b) => b.addEventListener('click', async () => {
       const id = (b as HTMLElement).dataset.delEp!;
+      if (!confirm(`Delete endpoint "${id}"?`)) return;
       const snap = structuredClone(this.cachedSnap);
       snap.endpoints = (snap.endpoints || []).filter((x: any) => x.id !== id);
       try {
@@ -3026,6 +3049,13 @@ export class RouteLLMApp {
       } catch (err: any) { this.notify(err.message, true); }
       void this.render();
     });
+    this.root.querySelector('#ep-unload')?.addEventListener('change', (e) => {
+      const on = (e.target as HTMLInputElement).checked;
+      const pw = this.root.querySelector('#ep-unload-path-wrap') as HTMLElement | null;
+      const sw = this.root.querySelector('#ep-unload-sec-wrap') as HTMLElement | null;
+      if (pw) pw.style.display = on ? '' : 'none';
+      if (sw) sw.style.display = on ? '' : 'none';
+    });
     this.root.querySelector('#ep-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const snap = structuredClone(this.cachedSnap);
@@ -3039,6 +3069,7 @@ export class RouteLLMApp {
         api_key_ref: (this.root.querySelector('#ep-keyref') as HTMLInputElement).value.trim(),
         min_free_vram_mib: Number((this.root.querySelector('#ep-vram') as HTMLInputElement).value) || 0,
         unload_path: (this.root.querySelector('#ep-unload-path') as HTMLInputElement).value.trim(),
+        unload_idle_sec: Math.max(0, Number((this.root.querySelector('#ep-unload-sec') as HTMLInputElement).value) || 0),
         enabled: (this.root.querySelector('#ep-enabled') as HTMLInputElement).checked,
         require_vram_to_wake: (this.root.querySelector('#ep-req-vram') as HTMLInputElement).checked,
         supports_unload: (this.root.querySelector('#ep-unload') as HTMLInputElement).checked,
@@ -3082,6 +3113,7 @@ export class RouteLLMApp {
     }));
     this.root.querySelectorAll('button[data-del-mod]').forEach((b) => b.addEventListener('click', async () => {
       const id = (b as HTMLElement).dataset.delMod!;
+      if (!confirm(`Delete real model "${id}"?`)) return;
       const snap = structuredClone(this.cachedSnap);
       snap.models = (snap.models || []).filter((x: any) => x.id !== id);
       try {
@@ -3148,6 +3180,7 @@ export class RouteLLMApp {
     }));
     this.root.querySelectorAll('button[data-del-virt]').forEach((b) => b.addEventListener('click', async () => {
       const id = (b as HTMLElement).dataset.delVirt!;
+      if (!confirm(`Delete virtual model "${id}"?`)) return;
       const snap = structuredClone(this.cachedSnap);
       snap.virtual_models = (snap.virtual_models || []).filter((x: any) => x.id !== id);
       try {
@@ -3197,6 +3230,7 @@ export class RouteLLMApp {
     }));
     this.root.querySelectorAll('button[data-del-alias]').forEach((b) => b.addEventListener('click', async () => {
       const id = (b as HTMLElement).dataset.delAlias!;
+      if (!confirm(`Delete alias "${id}"?`)) return;
       const snap = structuredClone(this.cachedSnap);
       snap.aliases = (snap.aliases || []).filter((x: any) => x.id !== id);
       try {
@@ -3270,7 +3304,6 @@ export class RouteLLMApp {
         id: this.editingAlias.id || ('a-' + Math.random().toString(36).slice(2, 8)),
         name: (this.root.querySelector('#a-name') as HTMLInputElement).value.trim(),
         model_id: (this.root.querySelector('#a-model') as HTMLSelectElement).value,
-        swift_profile: (this.root.querySelector('#a-swift') as HTMLSelectElement).value,
         max_output_tokens: Number((this.root.querySelector('#a-maxout') as HTMLInputElement).value) || 0,
         enabled: (this.root.querySelector('#a-enabled') as HTMLInputElement).checked,
         pinned: (this.root.querySelector('#a-pinned') as HTMLInputElement).checked,

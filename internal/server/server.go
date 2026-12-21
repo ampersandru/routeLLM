@@ -1286,6 +1286,8 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request, sess sto
 		Date         string         `json:"date"`
 		Time         string         `json:"time"`
 		PayloadBytes int64          `json:"payload_bytes"`
+		RequestType  string         `json:"request_type"`
+		BusyGroups   []string       `json:"busy_groups"`
 		HasMedia     bool           `json:"has_media"`
 		HasTools     bool           `json:"has_tools"`
 		ClientParams map[string]any `json:"client_params"`
@@ -1304,14 +1306,28 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request, sess sto
 			simNow = time.Date(simNow.Year(), simNow.Month(), simNow.Day(), t.Hour(), t.Minute(), 0, 0, simNow.Location())
 		}
 	}
+	reqType := strings.ToLower(strings.TrimSpace(body.RequestType))
+	hasMedia := body.HasMedia || reqType == "image"
+	hasTools := body.HasTools || reqType == "tools"
+	var busyMap map[string]bool
+	if len(body.BusyGroups) > 0 {
+		busyMap = map[string]bool{}
+		for _, gid := range body.BusyGroups {
+			if gid = strings.TrimSpace(gid); gid != "" {
+				busyMap[gid] = true
+			}
+		}
+	}
 	snap := s.snap.Load()
 	dec, err := router.Plan(snap, s.adm, s.tel, router.RequestFacts{
 		Model:        body.Model,
 		AppName:      body.AppName,
 		Now:          simNow,
 		PayloadBytes: body.PayloadBytes,
-		HasMedia:     body.HasMedia,
-		HasTools:     body.HasTools,
+		RequestType:  reqType,
+		BusyGroups:   busyMap,
+		HasMedia:     hasMedia,
+		HasTools:     hasTools,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
