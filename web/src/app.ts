@@ -51,7 +51,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.8.0';
+  private appVersion = '1.8.1';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
@@ -1008,13 +1008,11 @@ export class RouteLLMApp {
           <div class="field"><label>ID</label><input id="ep-id" required value="${esc(item.id || '')}" placeholder="ep-custom" /></div>
           <div class="field"><label>Name</label><input id="ep-name" required value="${esc(item.name || '')}" placeholder="My Backend" /></div>
           <div class="field"><label>Base URL</label><input id="ep-url" required value="${esc(item.base_url || '')}" placeholder="http://192.168.29.235:18020/v1" /></div>
-          <div class="field"><label>Adapter</label><select id="ep-adapter">
-            <option value="strata" ${item.adapter === 'strata' ? 'selected' : ''}>strata</option>
-            <option value="basalt" ${item.adapter === 'basalt' ? 'selected' : ''}>basalt</option>
-            <option value="openai" ${item.adapter === 'openai' ? 'selected' : ''}>openai</option>
-            <option value="embedding" ${item.adapter === 'embedding' ? 'selected' : ''}>embedding (llama.cpp / OpenAI)</option>
-            <option value="rerank" ${item.adapter === 'rerank' ? 'selected' : ''}>rerank (Hindsight / TEI)</option>
-            <option value="passthrough" ${item.adapter === 'passthrough' ? 'selected' : ''}>passthrough (decisions / custom)</option>
+          <div class="field"><label>Type / Adapter</label><select id="ep-adapter">
+            <option value="openai" ${!['embedding', 'rerank', 'passthrough'].includes(item.adapter) ? 'selected' : ''}>OpenAI / Chat</option>
+            <option value="embedding" ${item.adapter === 'embedding' ? 'selected' : ''}>Embedding (llama.cpp / OpenAI)</option>
+            <option value="rerank" ${item.adapter === 'rerank' ? 'selected' : ''}>Rerank (Hindsight / TEI)</option>
+            <option value="passthrough" ${item.adapter === 'passthrough' ? 'selected' : ''}>Passthrough (decisions / custom)</option>
           </select></div>
           <div class="field"><label>Concurrency Group</label><select id="ep-group">${groups.map((g) => `<option value="${esc(g.id)}" ${item.group_id === g.id ? 'selected' : ''}>${esc(g.id)} (${g.capacity})</option>`).join('')}</select></div>
           <div class="field"><label>API Key (saved encrypted in DB — optional)</label><input id="ep-apikey" type="password" value="" placeholder="${item.has_api_key ? '•••••••• (saved; enter new to replace)' : 'Paste upstream API key here'}" /></div>
@@ -2363,7 +2361,23 @@ export class RouteLLMApp {
       }
       void this.render();
     }));
+    const syncRuleHeader = () => {
+      if (!this.editingRule) return;
+      const n = this.root.querySelector('#rl-name') as HTMLInputElement | null;
+      const id = this.root.querySelector('#rl-id') as HTMLInputElement | null;
+      const p = this.root.querySelector('#rl-prio') as HTMLInputElement | null;
+      const en = this.root.querySelector('#rl-en') as HTMLInputElement | null;
+      if (n) this.editingRule.name = n.value;
+      if (id) this.editingRule.id = id.value;
+      if (p) this.editingRule.priority = Number(p.value) || 10;
+      if (en) this.editingRule.enabled = en.checked;
+    };
+    ['#rl-name', '#rl-id', '#rl-prio', '#rl-en'].forEach((sel) => {
+      this.root.querySelector(sel)?.addEventListener('input', syncRuleHeader);
+      this.root.querySelector(sel)?.addEventListener('change', syncRuleHeader);
+    });
     this.root.querySelectorAll('button[data-rp-open]').forEach((b) => b.addEventListener('click', () => {
+      syncRuleHeader();
       this.rulePicker = (b as HTMLElement).dataset.rpOpen as 'trigger' | 'condition' | 'action';
       void this.render();
     }));
@@ -2385,6 +2399,7 @@ export class RouteLLMApp {
       void this.render();
     }));
     this.root.querySelectorAll('button[data-rb-del]').forEach((b) => b.addEventListener('click', () => {
+      syncRuleHeader();
       const [kind, idxS] = ((b as HTMLElement).dataset.rbDel || '').split(':');
       const idx = Number(idxS);
       if (this.editingRule) {
@@ -2394,12 +2409,14 @@ export class RouteLLMApp {
       void this.render();
     }));
     this.root.querySelectorAll('button[data-rb-daypreset]').forEach((b) => b.addEventListener('click', () => {
+      syncRuleHeader();
       const [kind, idxS, preset] = ((b as HTMLElement).dataset.rbDaypreset || '').split(':');
       const arr = kind === 'trigger' ? this.editingRule?._triggers : kind === 'cond' ? this.editingRule?._conds : this.editingRule?._actions;
       if (Array.isArray(arr) && arr[Number(idxS)]) arr[Number(idxS)].value = preset;
       void this.render();
     }));
     this.root.querySelectorAll('button[data-rb-day]').forEach((b) => b.addEventListener('click', () => {
+      syncRuleHeader();
       const [kind, idxS, day] = ((b as HTMLElement).dataset.rbDay || '').split(':');
       const arr = kind === 'trigger' ? this.editingRule?._triggers : kind === 'cond' ? this.editingRule?._conds : this.editingRule?._actions;
       if (Array.isArray(arr) && arr[Number(idxS)]) {
