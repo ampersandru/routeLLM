@@ -37,6 +37,21 @@ Run the same container image on any remote Linux GPU server with `HELPER=true` a
 - [docs/REVERSE_PROXY.md](./docs/REVERSE_PROXY.md) — Nginx and Caddy examples
 - [docs/MIGRATION_MAP.md](./docs/MIGRATION_MAP.md) — LiteLLM alias and parameter mapping
 
+## Core Concepts
+
+routeLLM uses five building blocks to route requests cleanly across your local GPUs:
+
+| Concept | What It Does | Example |
+|---|---|---|
+| **Concurrency Groups** | Defines shared slot capacity, queue limits, queue policy (`fifo` or `weighted`), and an isolated circuit breaker per GPU or backend. Prevents overloading a single GPU while keeping unrelated backends unaffected if one goes down. | `rtx3090` (capacity `1`, queue `32`, fail threshold `3`), `rtx5060ti` (capacity `2`), `embed` (capacity `1`), `rerank` (capacity `1`) |
+| **Endpoints** | A running inference server URL and type (`OpenAI Compatible`, `Embedding`, `Rerank`, or `Passthrough`), linked to a concurrency group. Stores optional API keys encrypted in SQLite and supports scheduled health checks. | `Strata (RTX 3090)` → `http://192.168.1.10:18020/v1` (group `rtx3090`), `Basalt (RTX 5060 Ti)` → `http://192.168.1.10:18028/v1` (group `rtx5060ti`) |
+| **Models** | The actual upstream model served by an endpoint, along with its context window, max output tokens, capabilities (`text`, `vision`, `tools`, `reasoning`, `structured`), and optional `$/1M` pricing for API savings tracking. | `strata` → `nemochonk-ultra` (`262,144` ctx, vision + tools), `basalt` → `qwen4-35b-a3b` (`262,144` ctx), `embedding` → `embeddinggemma2` (`8,192` ctx) |
+| **Aliases** | A named, pinned configuration that binds a public name to a specific Model plus default sampling and reasoning parameters (`temperature`, `top_p`, `top_k`, `min_p`, `reasoning_effort`, `reasoning_budget_tokens`, and custom JSON overrides). | `3090:thinking-tools` → model `strata` (`t=0.6`, `effort=low`, `budget=2048`), `5060ti:vision` → model `basalt` (`t=0.2`, `effort=none`) |
+| **Virtual Models** | A single public model name that routes across an ordered list of candidate Aliases (primary → overflow) with automatic failover on busy slots, circuit open, `404`, `429`, or `5xx`. | `LLM:thinking-tools` → `3090:thinking-tools → 5060ti:thinking-tools`, `LLM:vision` → `3090:vision → 5060ti:vision` |
+
+**How a request flows:**
+`Client requests LLM:vision` → **Virtual Model** tries **Alias** `3090:vision` → **Model** `strata` → **Endpoint** `http://...:18020/v1` (guarded by **Concurrency Group** `rtx3090`). If `rtx3090` is busy, circuit-open, or returns `404`/`5xx`, it automatically fails over to `5060ti:vision`.
+
 ## Screenshots
 
 ### Overview
