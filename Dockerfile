@@ -16,7 +16,7 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=web-builder /src/internal/ui/dist ./internal/ui/dist
 RUN go mod tidy
-ARG VERSION=1.9.8
+ARG VERSION=1.10.0
 ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64
 RUN go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/routellm ./cmd/routellm
 RUN go build -trimpath -ldflags="-s -w" -o /out/mockupstream ./cmd/mockupstream
@@ -38,7 +38,7 @@ EXPOSE 8080
 
 LABEL org.opencontainers.image.title="routeLLM" \
       org.opencontainers.image.description="Self-hosted OpenAI-compatible LLM gateway with GPU-aware routing and Basalt-inspired dashboard" \
-      org.opencontainers.image.version="1.9.8"
+      org.opencontainers.image.version="1.10.0"
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/health/live || exit 1

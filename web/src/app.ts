@@ -53,7 +53,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.9.8';
+  private appVersion = '1.10.0';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
@@ -1322,6 +1322,7 @@ export class RouteLLMApp {
               <label><input id="a-enabled" type="checkbox" ${item.enabled !== false ? 'checked' : ''} /> Enabled</label>
               <label><input id="a-pinned" type="checkbox" ${item.pinned !== false ? 'checked' : ''} /> Pinned</label>
               <button class="btn primary sm" type="submit">Save Alias</button>
+              ${!item._isNew ? `<button class="btn sm" type="button" id="dup-alias-btn">Duplicate</button>` : ''}
               <button class="btn sm" type="button" id="cancel-alias-btn">Cancel</button>
             </div>
           </form>`;
@@ -3415,6 +3416,29 @@ export class RouteLLMApp {
       void this.render();
     });
     this.root.querySelector('#cancel-alias-btn')?.addEventListener('click', () => { this.editingAlias = null; void this.render(); });
+    this.root.querySelector('#dup-alias-btn')?.addEventListener('click', async () => {
+      const a = this.editingAlias;
+      if (!a || a._isNew) return;
+      if (!confirm(`Duplicate alias "${a.name}"?`)) return;
+      const snap = structuredClone(this.cachedSnap);
+      snap.aliases = snap.aliases || [];
+      const existingNames = new Set<string>(snap.aliases.map((x: any) => String(x.name || '')));
+      const base = String(a.name || 'alias').replace(/\s+Copy\s+\d+$/i, '');
+      let n = 1;
+      while (existingNames.has(`${base} Copy ${n}`)) n++;
+      const nextName = `${base} Copy ${n}`;
+      snap.aliases.push({
+        ...structuredClone(a),
+        id: 'a-' + Math.random().toString(36).slice(2, 8),
+        name: nextName,
+      });
+      try {
+        await this.saveSnapshot(snap, `Duplicate alias ${a.name}`);
+        this.editingAlias = null;
+        this.notify(`Duplicated alias as "${nextName}".`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
     this.root.querySelectorAll('button[data-edit-alias]').forEach((b) => b.addEventListener('click', () => {
       const id = (b as HTMLElement).dataset.editAlias!;
       if (this.editingAlias && !this.editingAlias._isNew && this.editingAlias.id === id) { this.editingAlias = null; void this.render(); return; }

@@ -82,10 +82,18 @@ func (c *Collector) Collect(ctx context.Context) Snapshot {
 	if err != nil {
 		snap.GPUError = err.Error()
 	} else {
-		snap.GPUs = gpus
-		for _, g := range gpus {
-			snap.TotalPowerW += g.PowerW
-		}
+		snap.GPUs = append(snap.GPUs, gpus...)
+	}
+	if amdGPUs, aErr := QueryAMDGPU(ctx); aErr == nil && len(amdGPUs) > 0 {
+		snap.GPUs = append(snap.GPUs, amdGPUs...)
+		snap.GPUError = ""
+	}
+	if intelGPUs, iErr := QueryIntelGPU(ctx); iErr == nil && len(intelGPUs) > 0 {
+		snap.GPUs = append(snap.GPUs, intelGPUs...)
+		snap.GPUError = ""
+	}
+	for i := range snap.GPUs {
+		snap.TotalPowerW += snap.GPUs[i].PowerW
 	}
 	return snap
 }

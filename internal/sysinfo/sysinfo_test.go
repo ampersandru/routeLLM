@@ -62,3 +62,25 @@ func TestTOURateLookupAndPowerCost(t *testing.T) {
 		t.Fatalf("expected ~$0.50, got %f", sum.TotalCost)
 	}
 }
+
+func TestParseRocmSMIJSON(t *testing.T) {
+	sample := []byte(`{"card0":{"Card series":"AMD Radeon RX 7900 XTX","GPU use (%)":"64","Temperature (Sensor edge) (C)":"58","Average Graphics Package Power (W)":"210.5","VRAM Total Memory (B)":"25769803776","VRAM Total Used Memory (B)":"17179869184","sclk clock speed:":"(2450Mhz)","mclk clock speed:":"(1250Mhz)","PCI Bus":"0000:03:00.0"}}`)
+	gpus, err := ParseRocmSMIJSON(sample)
+	if err != nil {
+		t.Fatalf("parse rocm-smi error: %v", err)
+	}
+	if len(gpus) != 1 || gpus[0].Name != "AMD Radeon RX 7900 XTX" || gpus[0].UtilPct != 64 || gpus[0].MemTotalMiB != 24576 || gpus[0].SMClockMHz != 2450 {
+		t.Fatalf("unexpected AMD gpu: %+v", gpus)
+	}
+}
+
+func TestParseIntelGPUTopJSON(t *testing.T) {
+	sample := []byte(`[{"frequency":{"actual":1150.2},"power":{"GPU":18.4,"Package":24.1},"engines":{"Render/3D":{"busy":42.6},"Video":{"busy":5.1}}}`)
+	gpus, err := ParseIntelGPUTopJSON(sample)
+	if err != nil {
+		t.Fatalf("parse intel_gpu_top error: %v", err)
+	}
+	if len(gpus) != 1 || gpus[0].UtilPct != 43 || gpus[0].SMClockMHz != 1150 || gpus[0].PowerW != 18.4 {
+		t.Fatalf("unexpected Intel gpu: %+v", gpus)
+	}
+}
