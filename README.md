@@ -2,6 +2,8 @@
 
 A lightweight, self-hosted, single-binary LLM gateway for local GPU inference backends. Built in Go with an embedded TypeScript dashboard and pure-Go SQLite (`modernc.org/sqlite`) — no Postgres, Redis, or Docker socket required.
 
+Are you trying to keep up with all these new open models but are extremely annoyed to update every one of your services to the new model name and new parameters? routeLLM hopes to make a thing of the past! Just setup virtual models in routeLLM, point your service to that, and never have to update the model name again! You can manage all models and parameters from multiple OpenAI-compatible endpoints in routeLLM.
+
 Other services were too heavy (LiteLLM used about 800mb of system memory with the exact same setup), were too oriented towards enterprise, and didn't include all the data and stats I wanted. routeLLM uses around 20-50mb of system memory (10mb for helpers) and its fast!
 
 ## Key Features
