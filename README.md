@@ -75,11 +75,10 @@ Manage isolated concurrency groups (capacity, queue limits, FIFO/weighted policy
 </p>
 
 ### Aliases & Virtual Models
-Define virtual models with ordered primary → overflow failover chains and pinned aliases mapped directly to `Model: ID (Upstream Model)`, with per-alias sampling defaults, Swift profiles, reasoning budgets, and Strata Experimental Speed Projection (`ESP`) badges.
+Define virtual models with ordered primary → overflow failover chains and pinned aliases mapped directly to `Model: ID (Upstream Model)`, with per-alias sampling defaults, Swift profiles, reasoning budgets, and Strata Experimental Speed Projection (`ESP`) badges. Save Alias profiles so you can quickly go back and forth on different models without having to edit every alias again
 
-<p align="center">
-  <img width="1100" alt="routeLLM Aliases and Virtual Models" src="https://github.com/user-attachments/assets/b9f3e400-ecdb-439d-9724-39b2a5292be7" />
-</p>
+<img width="1264" height="1148" alt="image" src="https://github.com/user-attachments/assets/bd20e46b-37ab-4792-a8e9-d18ed035c7ec" />
+
 
 ### Rule Engine & Route Simulator
 Test routing behavior before sending traffic with an interactive simulator showing the step-by-step decision flow (`Request → Rules Matched → Routed To → Upstream`). Build priority-tiered `When / And if / Then do` automations inline with day-of-week chips and custom routing actions.
