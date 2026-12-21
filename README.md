@@ -2,7 +2,7 @@
 
 A lightweight, self-hosted, single-binary LLM gateway for local GPU inference backends. Built in Go with an embedded TypeScript dashboard and pure-Go SQLite (`modernc.org/sqlite`) — no Postgres, Redis, or Docker socket required.
 
-Other services were too heavy (LiteLLM used about 800mb of system memory with the exact same setup), were too oriented towards enterprise, and didn't include all the data and stats I wanted. routeLLM uses around 30-50mb of system memory and its fast!
+Other services were too heavy (LiteLLM used about 800mb of system memory with the exact same setup), were too oriented towards enterprise, and didn't include all the data and stats I wanted. routeLLM uses around 20-50mb of system memory (10mb for helpers) and its fast!
 
 ## Key Features
 
