@@ -2,6 +2,8 @@
 
 A lightweight, self-hosted, single-binary LLM gateway for local GPU inference backends. Built in Go with an embedded TypeScript dashboard and pure-Go SQLite (`modernc.org/sqlite`) — no Postgres, Redis, or Docker socket required.
 
+Other services were too heavy (LiteLLM used about 800mb of system memory with the exact same setup), were too oriented towards enterprise, and didn't include all the data and stats I wanted. routeLLM uses around 30-50mb of system memory and its fast!
+
 ## Key Features
 
 - **OpenAI & Anthropic Compatible Proxy** — Serves `/v1/chat/completions`, `/v1/models`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, `/rerank`, `/v1/decisions`, and `/v1/systemone`. Includes native llama.cpp (`/props`, `/embeddings`) and TEI (`/info`) shims for Frigate and Hindsight.
