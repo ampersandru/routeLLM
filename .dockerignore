@@ -1,0 +1,12 @@
+.git
+references
+data
+*.db
+*.db-wal
+*.db-shm
+*.tar
+*.tar.gz
+web/node_modules
+bin
+.env
+.env.*

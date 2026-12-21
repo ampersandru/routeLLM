@@ -1,0 +1,3357 @@
+import { api, setCSRF } from './api.ts';
+import { sparklineSVG, slotHexGridSVG } from './charts.ts';
+
+type Tab = 'overview' | 'system' | 'requests' | 'stats' | 'apps' | 'endpoints' | 'aliases' | 'simulator' | 'settings' | 'audit';
+
+const LOGO_SVG = `<svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true">
+  <rect width="32" height="32" rx="8" fill="#0b0d10" stroke="var(--border)" stroke-width="1"/>
+  <path d="M7 22h5l4-12h5l4 12" fill="none" stroke="#f07c36" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="7" cy="22" r="3" fill="#f07c36"/>
+  <circle cx="16" cy="10" r="3" fill="#34d399"/>
+  <circle cx="25" cy="22" r="3" fill="#f07c36"/>
+</svg>`;
+
+const MONTH_LABELS = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+
+export class RouteLLMApp {
+  private root: HTMLElement;
+  private tab: Tab = 'overview';
+  private user: { username: string; role: string } | null = null;
+  private needsBootstrap = false;
+  private message = '';
+  private messageErr = false;
+  private refreshTimer: number | null = null;
+  private lastCreatedKey = '';
+  private statsRange = localStorage.getItem('routellm_stats_range') || '24h';
+  private sysRange = localStorage.getItem('routellm_sys_range') || '24h';
+  private reqRange = localStorage.getItem('routellm_req_range') || '24h';
+  private appSearch = '';
+  private recentLimit = Number(localStorage.getItem('routellm_recent_limit')) || 20;
+  private refreshSec = Number(localStorage.getItem('routellm_refresh_sec')) || 5;
+  private showRevoked = false;
+  private selectedReq: any = null;
+  private reqLimit = Number(localStorage.getItem('routellm_req_limit')) || 50;
+  private reqPage = 0;
+  private reqSearch = '';
+  private statsFrom = '';
+  private statsTo = '';
+  private sysFrom = '';
+  private sysTo = '';
+  private reqFrom = '';
+  private reqTo = '';
+  private editingApp: any = null;
+  private editingRule: any = null;
+  private editingGroup: any = null;
+  private editingNotif: any = null;
+  private editingHelper: any = null;
+  private openSettingsSec: string | null = null;
+  private rulePicker: 'trigger' | 'condition' | 'action' | null = null;
+  private simDraft: any = null;
+  private hiddenCols: Record<string, boolean> = JSON.parse(localStorage.getItem('routellm_hidden_cols') || '{}');
+  private showColPicker = false;
+  private showPowerSettings = false;
+  private layoutEdit = false;
+  private appVersion = '1.7.4';
+  private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
+  private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
+  private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
+  private layoutBackup = '';
+  private showWidgetPicker: string | null = null; // custom section id
+  private dragIdx: number | null = null;
+  private touDraft: any[] | null = null;
+  private origEditID = '';
+  private simResult: any = null;
+  private discoverResult: any = null;
+  private configDraft = '';
+  private configVersion = 0;
+  private oidcEnabled = false;
+  private editingEndpoint: any = null;
+  private editingModel: any = null;
+  private editingAlias: any = null;
+  private editingVirtual: any = null;
+  private cachedSnap: any = null;
+  private revealedKeys: Record<string, string> = {};
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    const savedTheme = localStorage.getItem('routellm_theme') || 'dark';
+    this.applyTheme(savedTheme);
+  }
+
+  private applyTheme(mode: string) {
+    localStorage.setItem('routellm_theme', mode);
+    const actual = mode === 'system'
+      ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+      : mode;
+    document.documentElement.setAttribute('data-theme', actual);
+  }
+
+  private notify(msg: string, isErr = false) {
+    this.message = msg;
+    this.messageErr = isErr;
+  }
+
+  private parseHashTab(): Tab | null {
+    const raw = (window.location.hash || '').replace(/^#\/?/, '').trim();
+    if (!raw) return null;
+    if (raw === 'statistics') return 'stats';
+    if (raw === 'rules' || raw === 'rule-engine') return 'simulator';
+    const valid = new Set(['overview', 'system', 'requests', 'stats', 'apps', 'endpoints', 'aliases', 'simulator', 'settings', 'audit']);
+    if (valid.has(raw) || raw.startsWith('cs:')) return raw as Tab;
+    return null;
+  }
+
+  async start() {
+    const ht = this.parseHashTab();
+    if (ht) this.tab = ht;
+    window.addEventListener('hashchange', () => {
+      const next = this.parseHashTab();
+      if (next && next !== this.tab) {
+        this.tab = next;
+        this.message = '';
+        void this.render();
+      }
+    });
+    try {
+      const live = await fetch('/health/live').then((r) => r.ok ? r.json() : null).catch(() => null);
+      if (live && live.version) this.appVersion = String(live.version);
+      const st = await api('/api/v1/auth/status');
+      this.needsBootstrap = !!st.needs_bootstrap;
+      this.oidcEnabled = !!st.oidc_enabled;
+      if (st.logged_in && st.user) {
+        this.user = { username: st.user.username, role: st.user.role };
+        setCSRF(st.user.csrf_token);
+        await this.render();
+        this.startAutoRefresh();
+        return;
+      }
+    } catch {
+      // show login
+    }
+    this.renderLogin();
+  }
+
+  private startAutoRefresh() {
+    if (this.refreshTimer) window.clearInterval(this.refreshTimer);
+    const ms = Math.max(1, Math.min(300, this.refreshSec || 5)) * 1000;
+    this.refreshTimer = window.setInterval(() => {
+      if (!this.user) return;
+      // Avoid clobbering form inputs while the user is typing on System/Settings.
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (this.tab === 'overview' || this.tab === 'system') void this.render();
+    }, ms);
+  }
+
+  private renderLogin() {
+    const title = this.needsBootstrap ? 'Initial Admin Setup' : 'Sign in to routeLLM';
+    const btn = this.needsBootstrap ? 'Create Admin Account' : 'Sign In';
+    this.root.innerHTML = `
+      <div class="login-wrap">
+        <div class="card login-card">
+          <div class="brand mb">${LOGO_SVG}<span>routeLLM</span></div>
+          <h3 style="margin:0 0 12px 0;">${title}</h3>
+          ${this.message ? `<div class="toast ${this.messageErr ? 'err' : ''}">${esc(this.message)}</div>` : ''}
+          <form id="login-form">
+            <div class="field"><label>Username</label><input id="u" required autocomplete="username" value="${this.needsBootstrap ? 'admin' : ''}" /></div>
+            <div class="field"><label>Password ${this.needsBootstrap ? '(min 8 chars)' : ''}</label><input id="p" type="password" required autocomplete="current-password" /></div>
+            <button class="btn primary" style="width:100%" type="submit">${btn}</button>
+          </form>
+          ${this.oidcEnabled && !this.needsBootstrap ? `<div class="mt"><a class="btn" style="display:block;text-align:center;" href="/api/v1/auth/oidc/login">Sign in with OIDC / Authelia</a></div>` : ''}
+          <p class="muted" style="font-size:11px;margin-top:12px;">
+            API traffic uses Bearer app keys on <code>/v1/*</code> independently of dashboard login.
+          </p>
+        </div>
+      </div>`;
+    this.root.querySelector('#login-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const username = (this.root.querySelector('#u') as HTMLInputElement).value.trim();
+      const password = (this.root.querySelector('#p') as HTMLInputElement).value;
+      try {
+        const endpoint = this.needsBootstrap ? '/api/v1/auth/bootstrap' : '/api/v1/auth/login';
+        const res = await api(endpoint, { method: 'POST', body: JSON.stringify({ username, password }) });
+        this.user = { username: res.username, role: res.role };
+        setCSRF(res.csrf_token);
+        this.needsBootstrap = false;
+        this.message = '';
+        await this.render();
+        this.startAutoRefresh();
+      } catch (err: any) {
+        this.notify(err.message || 'Login failed', true);
+        this.renderLogin();
+      }
+    });
+  }
+
+  private async render() {
+    const defaultTabs: Array<[string, string]> = [
+      ['overview', 'Overview'],
+      ['system', 'System'],
+      ['requests', 'Requests'],
+      ['stats', 'Statistics'],
+      ['apps', 'Apps & Keys'],
+      ['endpoints', 'Endpoints'],
+      ['aliases', 'Aliases & Virtual'],
+      ['simulator', 'Rule Engine'],
+      ['settings', 'Settings'],
+      ['audit', 'Audit'],
+      ...this.customSections.map((cs): [string, string] => ['cs:' + cs.id, cs.name]),
+    ];
+    const tabMap = new Map(defaultTabs);
+    const orderedIds = [
+      ...this.tabOrder.filter((id) => tabMap.has(id)),
+      ...defaultTabs.map(([id]) => id).filter((id) => !this.tabOrder.includes(id)),
+    ];
+    const tabs: Array<[string, string]> = orderedIds.map((id) => [id, tabMap.get(id)!]);
+
+    let bodyHTML = '<div class="muted">Loading...</div>';
+    let statusText = 'ready';
+    try {
+      const curTab = this.tab as string;
+      if (curTab === 'overview') bodyHTML = await this.viewOverview();
+      else if (curTab === 'system') bodyHTML = await this.viewSystem();
+      else if (curTab === 'requests') bodyHTML = await this.viewRequests();
+      else if (curTab === 'stats') bodyHTML = await this.viewStats();
+      else if (curTab === 'apps') bodyHTML = await this.viewApps();
+      else if (curTab === 'endpoints') bodyHTML = await this.viewEndpoints();
+      else if (curTab === 'aliases') bodyHTML = await this.viewAliases();
+      else if (curTab === 'simulator') bodyHTML = await this.viewSimulator();
+      else if (curTab === 'settings') bodyHTML = await this.viewSettings();
+      else if (curTab === 'audit') bodyHTML = await this.viewAudit();
+      else if (curTab.startsWith('cs:')) bodyHTML = await this.viewCustomSection(curTab.slice(3));
+      statusText = `signed in as ${this.user?.username} (${this.user?.role})`;
+    } catch (err: any) {
+      bodyHTML = `<div class="toast err">${esc(err.message || String(err))}</div>`;
+    }
+
+    const theme = localStorage.getItem('routellm_theme') || 'dark';
+    const curTabStr = this.tab as string;
+    const pickerHTML = this.showWidgetPicker ? this.renderWidgetPickerModal(this.showWidgetPicker) : '';
+    this.root.innerHTML = `
+      <header class="topbar">
+        <div class="brand">
+          ${LOGO_SVG}
+          <span>routeLLM</span>
+        </div>
+        <div class="row">
+          <select id="theme-sel" aria-label="Theme">
+            <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
+            <option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option>
+            <option value="system" ${theme === 'system' ? 'selected' : ''}>System</option>
+          </select>
+          <span class="pill">${esc(this.user?.username || '')} · ${esc(this.user?.role || '')}</span>
+          <button class="btn sm" id="logout-btn">Logout</button>
+        </div>
+      </header>
+      <nav class="nav">
+        ${tabs.map(([id, label], idx) => {
+          const isActive = curTabStr === id;
+          const leftBtn = (this.layoutEdit && isActive && idx > 0) ? `<button class="nav-move" data-move-tab="${esc(id)}:-1" title="Move section left">&lt;</button>` : '';
+          const rightBtn = (this.layoutEdit && isActive && idx < tabs.length - 1) ? `<button class="nav-move" data-move-tab="${esc(id)}:1" title="Move section right">&gt;</button>` : '';
+          return `${leftBtn}<button data-tab="${esc(id)}" class="${isActive ? 'active' : ''}">${esc(label)}</button>${rightBtn}`;
+        }).join('')}
+        <button id="add-custom-sec-btn" title="Add custom section" style="color:var(--accent);">+ Section</button>
+      </nav>
+      <main class="container" id="main-container">
+        ${this.message ? `<div class="toast ${this.messageErr ? 'err' : ''}">${esc(this.message)}</div>` : ''}
+        ${bodyHTML}
+        <div class="layout-bar">
+          ${this.layoutEdit
+            ? `<button class="btn sm" id="layout-reset-btn">Reset Layout</button><button class="btn sm" id="layout-cancel-btn">Cancel</button><button class="btn primary sm" id="layout-done-btn">Save Layout</button>`
+            : `<button class="btn sm" id="layout-edit-btn">Edit Layout</button>`}
+        </div>
+      </main>
+      ${pickerHTML}
+      <footer class="statusbar">
+        <span>routeLLM v${esc(this.appVersion)}</span>
+        <span>${esc(statusText)}</span>
+      </footer>`;
+
+    this.bindChrome();
+    this.bindTabHandlers();
+    this.applyCardLayout();
+    this.bindSparklineTooltips();
+  }
+
+  private bindSparklineTooltips() {
+    this.root.querySelectorAll('.spark-wrap').forEach((el) => {
+      const wrap = el as HTMLElement;
+      const tip = wrap.querySelector('.spark-tip') as HTMLElement | null;
+      const cur = wrap.querySelector('.spark-cursor') as HTMLElement | null;
+      if (!tip || !cur) return;
+      let pts: Array<{ l: string; v: number }> = [];
+      try { pts = JSON.parse(wrap.dataset.sparkPts || '[]'); } catch { return; }
+      if (!pts.length) return;
+      const update = (clientX: number) => {
+        const rect = wrap.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const idx = pts.length > 1 ? Math.round(frac * (pts.length - 1)) : 0;
+        const p = pts[idx];
+        const xPct = pts.length > 1 ? (idx / (pts.length - 1)) * 100 : 50;
+        cur.style.display = 'block';
+        cur.style.left = `${xPct}%`;
+        tip.style.display = 'block';
+        tip.style.left = `${Math.max(12, Math.min(88, xPct))}%`;
+        tip.style.top = '0px';
+        tip.textContent = `${p.l}: ${Number(p.v).toLocaleString()}`;
+      };
+      wrap.addEventListener('mousemove', (e) => update((e as MouseEvent).clientX));
+      wrap.addEventListener('mouseenter', (e) => update((e as MouseEvent).clientX));
+      wrap.addEventListener('mouseleave', () => {
+        cur.style.display = 'none';
+        tip.style.display = 'none';
+      });
+    });
+  }
+
+  private bindChrome() {
+    this.root.querySelectorAll('.nav button[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.tab = (btn as HTMLElement).dataset.tab as Tab;
+        const hashName = this.tab === 'stats' ? 'statistics' : this.tab === 'simulator' ? 'rules' : this.tab;
+        if (window.location.hash !== `#${hashName}`) window.location.hash = `#${hashName}`;
+        this.message = '';
+        void this.render();
+      });
+    });
+    this.root.querySelector('#theme-sel')?.addEventListener('change', (e) => {
+      this.applyTheme((e.target as HTMLSelectElement).value);
+    });
+    this.root.querySelector('#logout-btn')?.addEventListener('click', async () => {
+      await api('/api/v1/auth/logout', { method: 'POST' });
+      this.user = null;
+      if (this.refreshTimer) window.clearInterval(this.refreshTimer);
+      this.renderLogin();
+    });
+  }
+
+  private async viewOverview(): Promise<string> {
+    const ov = await api(`/api/v1/overview?limit=${this.recentLimit}`);
+    const rec: any[] = ov.recent_requests || [];
+    const decodeVals = rec.map((r) => r.decode_tps || 0).reverse();
+    const prefillVals = rec.map((r) => r.prefill_tps || 0).reverse();
+    const groups: any[] = ov.groups || [];
+    const totalActive = groups.reduce((a, g) => a + g.active, 0);
+    const totalCap = groups.reduce((a, g) => a + g.capacity, 0);
+    const st = ov.stats_24h || {};
+    const tel = ov.telemetry || {};
+    const sys = ov.system || {};
+    const host = sys.system || {};
+    const gpus: any[] = sys.gpus || [];
+    const helperHosts: any[] = ov.helpers || [];
+    const memPct = host.mem_total_mib ? Math.round((host.mem_used_mib / host.mem_total_mib) * 100) : 0;
+    const cpuPct = Math.min(100, Math.round(host.cpu_pct || 0));
+
+    const baseEndpoint = `${window.location.origin}/v1`;
+    return `
+      <div class="card mb" style="padding:10px 14px;">
+        <div class="space-between">
+          <div class="row">
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;">routeLLM API Endpoint</span>
+            <code class="mono" style="font-size:12.5px;">${esc(baseEndpoint)}</code>
+          </div>
+          <button class="btn sm" id="copy-base-url" data-url="${esc(baseEndpoint)}">📋 Copy URL</button>
+        </div>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-title"><span>DECODE (median 24h)</span><span class="pill">${st.total_requests || 0} req</span></div>
+          <div class="hero-value">${st.decode_tps_median != null ? st.decode_tps_median.toFixed(1) : '—'}<span class="hero-unit">tok/s</span></div>
+          <div class="hero-sub">p50 ${Math.round(st.duration_p50_ms || 0)}ms · p95 ${Math.round(st.duration_p95_ms || 0)}ms</div>
+          ${sparklineSVG(decodeVals, 'var(--accent)')}
+        </div>
+        <div class="card">
+          <div class="card-title"><span>PREFILL (median 24h)</span><span class="pill">${fmtTok(st.input_tokens || 0)} in</span></div>
+          <div class="hero-value">${st.prefill_tps_median != null ? Math.round(st.prefill_tps_median).toLocaleString() : '—'}<span class="hero-unit">tok/s</span></div>
+          <div class="hero-sub">${fmtTok(st.cached_tokens || 0)} cached · ${fmtTok(st.output_tokens || 0)} output</div>
+          ${sparklineSVG(prefillVals, 'var(--green)')}
+        </div>
+        <div class="card">
+          <div class="card-title"><span>SLOTS & VRAM</span><span class="pill ${tel.mode === 'disabled' ? '' : tel.fresh ? 'ok' : 'warn'}">tel: ${esc(tel.mode)}</span></div>
+          <div class="hero-value">${totalActive} / ${totalCap}<span class="hero-unit">active</span></div>
+          <div class="hero-sub">${tel.reading ? `${tel.reading.free_vram_mib} MiB free · loaded=${tel.reading.model_loaded}` : (gpus.length ? `${gpus.length} GPU(s) active` : 'GPU telemetry optional')}</div>
+          ${slotHexGridSVG(totalCap ? totalActive / totalCap : 0)}
+        </div>
+      </div>
+
+      <div class="grid-3 mt">
+        ${gpus.map((g: any) => {
+          const vPct = g.mem_total_mib ? Math.round((g.mem_used_mib / g.mem_total_mib) * 100) : 0;
+          const pPct = g.power_limit_w ? Math.min(100, Math.round((g.power_w / g.power_limit_w) * 100)) : 0;
+          const tPct = Math.min(100, Math.round(((g.temp_c || 0) / 95) * 100));
+          const tColor = g.temp_c >= 80 ? 'var(--red)' : g.temp_c >= 70 ? 'var(--yellow)' : 'var(--green)';
+          return `<div class="card">
+            <div class="space-between mb"><strong>${esc(g.name || 'GPU ' + g.index)}</strong><span class="pill">${g.temp_c}°C · ${Math.round(g.power_w || 0)}W</span></div>
+            <div class="space-between" style="font-size:11px;"><span class="muted">GPU Load</span><span class="mono">${g.util_pct}%</span></div>
+            <div class="slot-bar"><div class="slot-fill" style="width:${g.util_pct || 0}%"></div></div>
+            <div class="space-between" style="font-size:11px;"><span class="muted">Temp</span><span class="mono">${g.temp_c}°C</span></div>
+            <div class="slot-bar"><div class="slot-fill" style="width:${tPct}%;background:${tColor}"></div></div>
+            <div class="space-between" style="font-size:11px;"><span class="muted">Power</span><span class="mono">${(g.power_w || 0).toFixed(0)} / ${(g.power_limit_w || 0).toFixed(0)} W</span></div>
+            <div class="slot-bar"><div class="slot-fill" style="width:${pPct}%;background:var(--accent)"></div></div>
+            <div class="space-between" style="font-size:11px;"><span class="muted">VRAM</span><span class="mono">${(g.mem_used_mib / 1024).toFixed(1)} / ${(g.mem_total_mib / 1024).toFixed(1)} GiB</span></div>
+            <div class="slot-bar"><div class="slot-fill" style="width:${vPct}%;background:var(--purple)"></div></div>
+          </div>`;
+        }).join('')}
+        <div class="card">
+          <div class="space-between mb"><strong>Host CPU & System Memory</strong><span class="pill">${host.cpu_cores || '—'} cores</span></div>
+          <div class="space-between" style="font-size:11px;"><span class="muted">CPU Usage</span><span class="mono">${host.cpu_pct != null ? host.cpu_pct.toFixed(1) : '0.0'}%</span></div>
+          <div class="slot-bar"><div class="slot-fill" style="width:${cpuPct}%;background:var(--green)"></div></div>
+          <div class="hero-sub mb">load ${host.load_1 != null ? `${host.load_1.toFixed(2)} / ${host.load_5.toFixed(2)} / ${host.load_15.toFixed(2)}` : '—'} · up ${fmtUptime(host.uptime_sec || 0)}</div>
+          <div class="space-between" style="font-size:11px;"><span class="muted">System Memory</span><span class="mono">${host.mem_used_mib ? (host.mem_used_mib / 1024).toFixed(1) : '—'} / ${host.mem_total_mib ? (host.mem_total_mib / 1024).toFixed(1) : '—'} GiB</span></div>
+          <div class="slot-bar"><div class="slot-fill" style="width:${memPct}%;background:var(--purple)"></div></div>
+          <div class="hero-sub">${host.mem_avail_mib ? (host.mem_avail_mib / 1024).toFixed(1) + ' GiB available' : '—'} · ${esc(host.hostname || '')}</div>
+        </div>
+        ${helperHosts.map((hh: any) => {
+          const hs = hh.system || {};
+          const hMemPct = hs.mem_total_mib ? Math.round((hs.mem_used_mib / hs.mem_total_mib) * 100) : 0;
+          const hCpuPct = Math.min(100, Math.round(hs.cpu_pct || 0));
+          return `<div class="card">
+            <div class="space-between mb"><strong>[${esc(hh.name)}] CPU & System Memory</strong><span class="pill">${hs.cpu_cores || '—'} cores</span></div>
+            <div class="space-between" style="font-size:11px;"><span class="muted">CPU Usage</span><span class="mono">${hs.cpu_pct != null ? hs.cpu_pct.toFixed(1) : '0.0'}%</span></div>
+            <div class="slot-bar"><div class="slot-fill" style="width:${hCpuPct}%;background:var(--green)"></div></div>
+            <div class="hero-sub mb">load ${hs.load_1 != null ? `${hs.load_1.toFixed(2)} / ${hs.load_5.toFixed(2)} / ${hs.load_15.toFixed(2)}` : '—'} · up ${fmtUptime(hs.uptime_sec || 0)}</div>
+            <div class="space-between" style="font-size:11px;"><span class="muted">System Memory</span><span class="mono">${hs.mem_used_mib ? (hs.mem_used_mib / 1024).toFixed(1) : '—'} / ${hs.mem_total_mib ? (hs.mem_total_mib / 1024).toFixed(1) : '—'} GiB</span></div>
+            <div class="slot-bar"><div class="slot-fill" style="width:${hMemPct}%;background:var(--purple)"></div></div>
+            <div class="hero-sub">${hs.mem_avail_mib ? (hs.mem_avail_mib / 1024).toFixed(1) + ' GiB available' : '—'} · ${esc(hs.hostname || hh.url || '')}</div>
+          </div>`;
+        }).join('')}
+      </div>
+
+      <div class="grid-2 mt">
+        ${groups.map((g) => `
+          <div class="card">
+            <div class="space-between">
+              <strong>${esc(g.name)}</strong>
+              <span class="pill ${g.circuit_open ? 'err' : g.active > 0 ? 'accent' : 'ok'}">${g.circuit_open ? 'circuit open' : g.active > 0 ? `${g.active}/${g.capacity} busy` : 'idle'}</span>
+            </div>
+            <div class="slot-bar"><div class="slot-fill" style="width:${g.capacity ? Math.round((g.active / g.capacity) * 100) : 0}%"></div></div>
+            <div class="hero-sub">group=${esc(g.id)} · queued=${g.queued}/${g.max_queue} · failures=${g.consecutive_failures}</div>
+          </div>`).join('')}
+      </div>
+
+      <div class="card mt">
+        <div class="space-between mb">
+          <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;">Recent Requests</span>
+          <div class="row">
+            <span class="muted" style="font-size:11px;">Show:</span>
+            <select id="recent-limit-sel" aria-label="Recent requests count">
+              ${[20, 50, 100].map((n) => `<option value="${n}" ${this.recentLimit === n ? 'selected' : ''}>${n}</option>`).join('')}
+            </select>
+            <button class="btn sm" id="col-picker-btn">Columns</button>
+            <span class="pill">policy v${ov.policy_version} · storage ${ov.storage?.ok ? 'ok' : 'degraded'}</span>
+          </div>
+        </div>
+        ${this.showColPicker ? `<div class="row mb" style="padding:8px;border:1px solid var(--border);border-radius:6px;">
+          <span class="muted" style="font-size:11px;">Visible columns:</span>
+          ${['resolved', 'endpoint', 'cache', 'ttft', 'decode', 'draft', 'experts'].map((c) => `<label style="font-size:11px;"><input type="checkbox" data-col-toggle="${c}" ${this.hiddenCols[c] ? '' : 'checked'} /> ${c}</label>`).join('')}
+        </div>` : ''}
+        ${this.renderRequestTable(rec, true)}
+      </div>`;
+  }
+
+  private async viewSystem(): Promise<string> {
+    const syq = new URLSearchParams({ range: this.sysRange });
+    if (this.sysFrom) syq.set('from', new Date(this.sysFrom + 'T00:00:00Z').toISOString());
+    if (this.sysTo) syq.set('to', new Date(this.sysTo + 'T23:59:59Z').toISOString());
+    const data = await api(`/api/v1/system?${syq.toString()}`);
+    const snap = await api('/api/v1/config');
+    this.cachedSnap = snap;
+    const cur = data.current || {};
+    const host = cur.system || {};
+    const helperHosts: any[] = data.helpers || [];
+    const gpus: any[] = cur.gpus || [];
+    const samples: any[] = data.samples || [];
+    const ps = data.power_summary || {};
+    const pc = data.power_config || snap.power || {};
+    const tel = data.telemetry || snap.telemetry || {};
+    const isAdmin = this.user?.role === 'admin';
+
+    const powerHist = samples.map((s) => s.total_power_w || 0);
+    const cpuHist = samples.map((s) => s.cpu_pct || 0);
+    const memHist = samples.map((s) => s.mem_total_mib ? Math.round((s.mem_used_mib / s.mem_total_mib) * 100) : 0);
+    const maxTierCost = Math.max(0.0001, ...(ps.by_tier || []).map((t: any) => t.cost || 0));
+
+    return `
+      <div class="space-between mb">
+        <div class="row">
+          <strong>System & GPU Telemetry</strong>
+          <span class="pill ${gpus.length ? 'ok' : 'warn'}">${gpus.length} GPU${gpus.length === 1 ? '' : 's'} · source=${esc(cur.source || tel.mode || 'disabled')}</span>
+        </div>
+        <div class="row">
+          ${['24h', '7d', '30d', '365d', 'all'].map((r) => `<button class="btn sm ${this.sysRange === r && !this.sysFrom ? 'primary' : ''}" data-sysrange="${r}">${r}</button>`).join('')}
+          <input id="sys-from" type="date" value="${esc(this.sysFrom || rangeDates(this.sysRange)[0])}" title="Custom from date" />
+          <input id="sys-to" type="date" value="${esc(this.sysTo || rangeDates(this.sysRange)[1])}" title="Custom to date" />
+          <button class="btn sm" id="sys-apply-dates">Apply</button>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-title"><span>HOST CPU</span><span class="pill">${host.cpu_cores || '—'} cores</span></div>
+          <div class="hero-value">${host.cpu_pct != null ? host.cpu_pct.toFixed(1) : '—'}<span class="hero-unit">%</span></div>
+          <div class="hero-sub">load ${host.load_1 != null ? `${host.load_1.toFixed(2)} / ${host.load_5.toFixed(2)} / ${host.load_15.toFixed(2)}` : '—'} · up ${fmtUptime(host.uptime_sec || 0)}</div>
+          ${sparklineSVG(cpuHist, 'var(--green)')}
+        </div>
+        <div class="card">
+          <div class="card-title"><span>SYSTEM MEMORY</span><span class="pill">${host.mem_total_mib ? (host.mem_total_mib / 1024).toFixed(1) + ' GiB' : '—'}</span></div>
+          <div class="hero-value">${host.mem_used_mib ? (host.mem_used_mib / 1024).toFixed(1) : '—'}<span class="hero-unit">GiB</span></div>
+          <div class="hero-sub">${host.mem_avail_mib ? (host.mem_avail_mib / 1024).toFixed(1) + ' GiB free' : '—'} · ${esc(host.hostname || '')}</div>
+          ${sparklineSVG(memHist, 'var(--purple)')}
+        </div>
+        <div class="card">
+          <div class="card-title"><span>TOTAL GPU POWER</span><span class="pill accent">${esc(ps.current_tier || 'Flat')} · ${esc(ps.currency || '$')}${(ps.current_rate_per_kwh ?? 0).toFixed(2)}/kWh</span></div>
+          <div class="hero-value">${(cur.total_power_w || 0).toFixed(1)}<span class="hero-unit">W</span></div>
+          <div class="hero-sub">avg ${(ps.avg_power_w || 0).toFixed(1)}W · peak ${(ps.peak_power_w || 0).toFixed(1)}W · ${(ps.total_kwh || 0).toFixed(3)} kWh</div>
+          ${sparklineSVG(powerHist, 'var(--accent)')}
+        </div>
+      </div>
+
+      ${helperHosts.length ? `<div class="grid-2 mt">${helperHosts.map((hh: any) => {
+        const hs = hh.system || {};
+        const hMemPct = hs.mem_total_mib ? Math.round((hs.mem_used_mib / hs.mem_total_mib) * 100) : 0;
+        const hCpuPct = Math.min(100, Math.round(hs.cpu_pct || 0));
+        return `<div class="card">
+          <div class="space-between mb"><strong>[${esc(hh.name)}] CPU & System Memory</strong><span class="pill">${hs.cpu_cores || '—'} cores</span></div>
+          <div class="space-between" style="font-size:11px;"><span class="muted">CPU Usage</span><span class="mono">${hs.cpu_pct != null ? hs.cpu_pct.toFixed(1) : '0.0'}%</span></div>
+          <div class="slot-bar"><div class="slot-fill" style="width:${hCpuPct}%;background:var(--green)"></div></div>
+          <div class="hero-sub mb">load ${hs.load_1 != null ? `${hs.load_1.toFixed(2)} / ${hs.load_5.toFixed(2)} / ${hs.load_15.toFixed(2)}` : '—'} · up ${fmtUptime(hs.uptime_sec || 0)}</div>
+          <div class="space-between" style="font-size:11px;"><span class="muted">System Memory</span><span class="mono">${hs.mem_used_mib ? (hs.mem_used_mib / 1024).toFixed(1) : '—'} / ${hs.mem_total_mib ? (hs.mem_total_mib / 1024).toFixed(1) : '—'} GiB</span></div>
+          <div class="slot-bar"><div class="slot-fill" style="width:${hMemPct}%;background:var(--purple)"></div></div>
+          <div class="hero-sub">${hs.mem_avail_mib ? (hs.mem_avail_mib / 1024).toFixed(1) + ' GiB free' : '—'} · ${esc(hs.hostname || hh.url || '')}</div>
+        </div>`;
+      }).join('')}</div>` : ''}
+
+      ${gpus.length ? `<div class="grid-2 mt">${gpus.map((g: any) => {
+        const pct = g.mem_total_mib ? Math.round((g.mem_used_mib / g.mem_total_mib) * 100) : 0;
+        const pPct = g.power_limit_w ? Math.min(100, Math.round(((g.power_w || 0) / g.power_limit_w) * 100)) : 0;
+        const smPct = Math.min(100, Math.round(((g.sm_clock_mhz || 0) / 3100) * 100));
+        return `<div class="card">
+          <div class="space-between">
+            <strong>GPU ${g.index} · ${esc(g.name)}</strong>
+            <span class="pill ${g.temp_c >= 80 ? 'err' : g.temp_c >= 70 ? 'warn' : 'ok'}" title="Current: Gen${esc(g.pcie_gen || '?')} x${esc(g.pcie_width || '?')}${g.pcie_gen_max ? ` · Max: Gen${esc(g.pcie_gen_max)} x${esc(g.pcie_width_max || g.pcie_width || '?')}` : ''}">${g.temp_c}°C · PCIe Gen${esc(g.pcie_gen_max || g.pcie_gen || '?')} x${esc(g.pcie_width || g.pcie_width_max || '?')}</span>
+          </div>
+          <div class="grid-3 mt" style="gap:10px;">
+            <div>
+              <div class="space-between" style="font-size:10px;"><span class="muted">LOAD</span><span class="mono">${g.util_pct}%</span></div>
+              <div class="slot-bar"><div class="slot-fill" style="width:${g.util_pct || 0}%"></div></div>
+            </div>
+            <div>
+              <div class="space-between" style="font-size:10px;"><span class="muted">POWER</span><span class="mono">${(g.power_w || 0).toFixed(0)}/${(g.power_limit_w || 0).toFixed(0)}W</span></div>
+              <div class="slot-bar"><div class="slot-fill" style="width:${pPct}%;background:var(--accent)"></div></div>
+            </div>
+            <div>
+              <div class="space-between" style="font-size:10px;"><span class="muted">CLOCKS</span><span class="mono">${g.sm_clock_mhz}/${g.mem_clock_mhz}</span></div>
+              <div class="slot-bar"><div class="slot-fill" style="width:${smPct}%;background:var(--green)"></div></div>
+            </div>
+          </div>
+          <div class="space-between mt" style="font-size:11px;">
+            <span class="muted">VRAM</span>
+            <span class="mono">${(g.mem_used_mib / 1024).toFixed(1)} / ${(g.mem_total_mib / 1024).toFixed(1)} GiB (${(g.mem_free_mib / 1024).toFixed(1)} GiB free)</span>
+          </div>
+          <div class="slot-bar"><div class="slot-fill" style="width:${pct}%;background:var(--purple)"></div></div>
+          <div class="hero-sub">UUID: ${esc(g.uuid || '—')} · Bus: ${esc(g.pci_address || '—')}</div>
+        </div>`;
+      }).join('')}</div>` : `<div class="card mt"><div class="card-title">GPU Telemetry</div><p class="muted" style="margin:0;">${esc(cur.gpu_error || 'No nvidia-smi GPU data detected. Run routeLLM telemetryagent on your GPU host and point telemetry.agent_url to it below.')}</p></div>`}
+
+      <div class="grid-2 mt">
+        <div class="card">
+          <div class="card-title"><span>Electricity Cost (${esc(this.sysRange)})</span><div class="row"><span class="pill ok">${esc(ps.currency || '$')}${(ps.total_cost || 0).toFixed(3)}</span><button class="btn sm" id="toggle-power-settings">⚙ Settings</button></div></div>
+          <div class="hero-value" style="color:var(--green)">${esc(ps.currency || '$')}${(ps.total_cost || 0).toFixed(2)}</div>
+          <div class="hero-sub">${(ps.total_kwh || 0).toFixed(4)} kWh across ${ps.sample_count || 0} samples · tz=${esc(ps.timezone || 'UTC')}</div>
+          ${(ps.by_gpu || []).length ? `<div class="mt" style="padding-top:8px;border-top:1px solid var(--border);">
+            <div class="muted" style="font-size:10px;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:4px;">Per-GPU Cost Breakdown</div>
+            ${[...(ps.by_gpu || [])].sort((a: any, b: any) => (b.cost || 0) - (a.cost || 0)).map((g: any) => `<div class="space-between" style="font-size:12px;margin:3px 0;">
+              <span>${esc(g.name || g.uuid)} <span class="muted">(avg ${Math.round(g.avg_power_w || 0)}W · ${(g.kwh || 0).toFixed(4)} kWh)</span></span>
+              <strong class="mono">${esc(ps.currency || '$')}${(g.cost || 0).toFixed(4)}</strong>
+            </div>`).join('')}
+          </div>` : ''}
+          <div class="mt">
+            ${[...(ps.by_tier || [])].sort((a: any, b: any) => (b.cost || 0) - (a.cost || 0)).map((t: any) => `
+              <div class="bar-row">
+                <span>${esc(t.name)} <span class="muted">(${esc(ps.currency || '$')}${t.rate_per_kwh.toFixed(2)})</span></span>
+                <div class="bar-track"><div class="bar-fill amber" style="width:${Math.round(((t.cost || 0) / maxTierCost) * 100)}%"></div></div>
+                <span class="bar-val">${esc(ps.currency || '$')}${t.cost.toFixed(3)}</span>
+              </div>`).join('') || '<p class="muted">No power samples yet.</p>'}
+          </div>
+        </div>
+
+        ${this.showPowerSettings ? `
+        <div class="card">
+          <div class="card-title"><span>Electricity & TOU Tariff Settings</span><button class="btn sm" id="close-power-settings">Close</button></div>
+          <form id="power-form">
+            <div class="grid-3" style="gap:8px;">
+              <div class="field"><label>Currency</label><input id="pw-cur" value="${esc(pc.currency || '$')}" /></div>
+              <div class="field"><label>Flat Rate (/kWh)</label><input id="pw-flat" type="number" step="0.01" value="${pc.flat_rate_per_kwh ?? 0.18}" /></div>
+              <div class="field"><label>Timezone (IANA)</label><input id="pw-tz" value="${esc(pc.timezone || 'America/Los_Angeles')}" /></div>
+            </div>
+            <label class="row mb"><input id="pw-tou-on" type="checkbox" ${pc.tou_enabled ? 'checked' : ''} /> Enable Time-of-Use (TOU) schedule</label>
+            <div class="field mb">
+              <label>GPUs Included in Electricity Cost (all selected = include future GPUs automatically)</label>
+              <div class="row" style="flex-wrap:wrap;gap:10px;padding:8px;border:1px solid var(--border);border-radius:6px;">
+                ${(() => {
+                  const sel: string[] = Array.isArray(pc.included_gpus) ? pc.included_gpus : [];
+                  const allSelected = sel.length === 0;
+                  if (!gpus.length) return `<span class="muted" style="font-size:11px;">No GPUs detected yet.</span>`;
+                  return gpus.map((g: any) => {
+                    const key = g.uuid || g.name;
+                    const checked = allSelected || sel.includes(key) || sel.includes(g.name);
+                    return `<label style="font-size:12px;"><input type="checkbox" data-pw-gpu="${esc(key)}" ${checked ? 'checked' : ''} /> ${esc(g.name || key)}</label>`;
+                  }).join('');
+                })()}
+              </div>
+            </div>
+            <div class="tou-bar" title="Visual 24h TOU schedule">
+              ${(this.touDraft || pc.tou_rates || []).slice(0, 4).map((tr: any) => {
+                const dur = tr.end_hour > tr.start_hour ? tr.end_hour - tr.start_hour : (24 - tr.start_hour + tr.end_hour);
+                const pct = Math.max(4, Math.round((dur / 24) * 100));
+                const col = /off/i.test(tr.name) ? 'var(--green)' : /mid|part/i.test(tr.name) ? 'var(--yellow)' : 'var(--red)';
+                return `<div class="tou-seg" style="width:${pct}%;background:${col};" title="${esc(tr.name)} (${tr.start_hour}:00-${tr.end_hour}:00 @ ${tr.rate_per_kwh})"></div>`;
+              }).join('')}
+            </div>
+            <div class="mb">
+              <div class="space-between mb"><span class="muted" style="font-size:11px;">TOU Windows (updates JSON below)</span><button class="btn sm" type="button" id="add-tou-row">+ Add Window</button></div>
+              ${(this.touDraft || pc.tou_rates || []).map((tr: any, i: number) => `
+              <div style="border:1px solid var(--border);border-radius:6px;padding:6px;margin-bottom:6px;">
+                <div class="row" style="gap:6px;">
+                  <input data-tou-idx="${i}" data-tou-k="name" value="${esc(tr.name || '')}" style="flex:1;min-width:110px;" placeholder="Tier name" />
+                  <input data-tou-idx="${i}" data-tou-k="rate_per_kwh" type="number" step="0.001" value="${tr.rate_per_kwh ?? 0.31}" style="width:74px;" title="$/kWh" />
+                  <input data-tou-idx="${i}" data-tou-k="start_hour" type="number" min="0" max="23" value="${tr.start_hour ?? 0}" style="width:52px;" title="Start hour" />
+                  <span class="muted">→</span>
+                  <input data-tou-idx="${i}" data-tou-k="end_hour" type="number" min="1" max="24" value="${tr.end_hour ?? 24}" style="width:52px;" title="End hour" />
+                  <button class="btn sm danger" type="button" data-tou-del="${i}">×</button>
+                </div>
+                <div class="month-chips mt">
+                  ${MONTH_LABELS.map((ml, mi) => {
+                    const mn = mi + 1;
+                    const active = Array.isArray(tr.months) && tr.months.includes(mn);
+                    return `<button type="button" class="month-chip ${active ? 'on' : ''}" data-tou-month="${i}:${mn}">${ml}</button>`;
+                  }).join('')}
+                </div>
+              </div>`).join('')}
+            </div>
+            <div class="field">
+              <label>TOU Windows JSON (synced with visual editor above)</label>
+              <textarea id="pw-tou-json" class="code-box" style="width:100%;min-height:90px;">${esc(JSON.stringify(this.touDraft || pc.tou_rates || [], null, 2))}</textarea>
+            </div>
+            <div class="grid-2" style="gap:8px;">
+              <div class="field"><label>Telemetry Mode</label><select id="tel-mode">
+                ${['disabled', 'local', 'http', 'mock'].map((m) => `<option value="${m}" ${(tel.mode || 'disabled') === m ? 'selected' : ''}>${m}</option>`).join('')}
+              </select></div>
+              <div class="field"><label>Telemetry Agent URL</label><input id="tel-url" value="${esc(tel.agent_url || '')}" placeholder="http://192.168.29.235:18035/telemetry" /></div>
+            </div>
+            <div class="field"><label>Telemetry Token Ref (env:TELEMETRY_TOKEN)</label><input id="tel-tok" value="${esc(tel.token_ref || '')}" placeholder="env:TELEMETRY_TOKEN" /></div>
+            ${isAdmin ? `<div class="row"><button class="btn primary sm" type="submit">Save Power & Telemetry Settings</button><button class="btn sm" type="button" id="cancel-power-settings">Cancel</button></div>` : '<span class="muted">Admin role required to edit.</span>'}
+          </form>
+        </div>` : ''}
+      </div>`;
+  }
+
+  private async viewRequests(): Promise<string> {
+    const effLimit = this.reqLimit === -1 ? 500 : this.reqLimit;
+    const offset = this.reqLimit === -1 ? 0 : this.reqPage * effLimit;
+    const q = new URLSearchParams({ limit: String(effLimit), offset: String(offset) });
+    if (this.reqSearch) q.set('q', this.reqSearch);
+    const [autoFrom, autoTo] = rangeDates(this.reqRange);
+    const effFrom = this.reqFrom || autoFrom;
+    const effTo = this.reqTo || autoTo;
+    if (this.reqFrom) q.set('from', new Date(this.reqFrom + 'T00:00:00Z').toISOString());
+    else if (this.reqRange !== 'all') q.set('from', new Date(Date.now() - rangeMs(this.reqRange)).toISOString());
+    if (this.reqTo) q.set('to', new Date(this.reqTo + 'T23:59:59Z').toISOString());
+    const res = await api(`/api/v1/requests?${q.toString()}`);
+    const total = Number(res.total || 0);
+    const totalPages = this.reqLimit === -1 ? 1 : Math.max(1, Math.ceil(total / effLimit));
+    const curPage = Math.min(this.reqPage, totalPages - 1);
+    const allCols = ['resolved', 'endpoint', 'cache', 'ttft', 'decode', 'draft', 'experts'];
+    return `
+      <div class="space-between mb">
+        <div class="row">
+          <strong>Requests</strong>
+          <span class="pill">${total} total</span>
+        </div>
+        <div class="row">
+          ${['24h', '7d', '30d', '365d', 'all'].map((r) => `<button class="btn sm ${this.reqRange === r && !this.reqFrom ? 'primary' : ''}" data-reqrange="${r}">${r}</button>`).join('')}
+          <input id="req-from" type="date" value="${esc(effFrom)}" title="From date" />
+          <input id="req-to" type="date" value="${esc(effTo)}" title="To date" />
+          <button class="btn sm" id="req-apply-dates">Apply</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="space-between mb">
+          <div class="row">
+            <input id="req-search" placeholder="Filter app, model, alias, ID... (Enter)" value="${esc(this.reqSearch)}" style="min-width:260px;" />
+            <button class="btn sm" id="req-filter-btn">Filter</button>
+          </div>
+          <div class="row">
+            <select id="req-limit-sel">
+              <option value="20" ${this.reqLimit === 20 ? 'selected' : ''}>20</option>
+              <option value="50" ${this.reqLimit === 50 ? 'selected' : ''}>50</option>
+              <option value="100" ${this.reqLimit === 100 ? 'selected' : ''}>100</option>
+              <option value="-1" ${this.reqLimit === -1 ? 'selected' : ''}>All (500)</option>
+            </select>
+            <button class="btn sm" id="col-picker-btn">Columns</button>
+            <a class="btn sm" href="/api/v1/requests/export" target="_blank">CSV</a>
+          </div>
+        </div>
+        ${this.showColPicker ? `<div class="row mb" style="padding:8px;border:1px solid var(--border);border-radius:6px;">
+          <span class="muted" style="font-size:11px;">Visible columns:</span>
+          ${allCols.map((c) => `<label style="font-size:11px;"><input type="checkbox" data-col-toggle="${c}" ${this.hiddenCols[c] ? '' : 'checked'} /> ${c}</label>`).join('')}
+        </div>` : ''}
+        ${this.renderRequestTable(res.items || [], true)}
+        ${totalPages > 1 ? `
+        <div class="space-between mt">
+          <span class="muted mono" style="font-size:11px;">Page ${curPage + 1} of ${totalPages}</span>
+          <div class="row">
+            <button class="btn sm" id="req-prev" ${curPage <= 0 ? 'disabled' : ''}>← Prev</button>
+            <button class="btn sm" id="req-next" ${curPage >= totalPages - 1 ? 'disabled' : ''}>Next →</button>
+          </div>
+        </div>` : ''}
+      </div>
+      ${this.selectedReq ? `<div class="card mt">
+        <div class="space-between mb">
+          <strong>Request Detail: <code>${esc(this.selectedReq.id)}</code></strong>
+          <button class="btn sm" id="close-req-detail">Close</button>
+        </div>
+        <div class="row mono mb" style="gap:16px;font-size:11px;">
+          <span>queue=${this.selectedReq.queue_ms}ms</span>
+          <span>connect=${this.selectedReq.connect_ms}ms</span>
+          <span>prefill=${this.selectedReq.prefill_ms}ms</span>
+          <span>decode=${this.selectedReq.decode_ms}ms</span>
+          <span>total=${this.selectedReq.total_ms}ms</span>
+          <span>usage_source=${esc(this.selectedReq.usage_source)}</span>
+          <span>finish=${esc(this.selectedReq.finish_reason || '—')}</span>
+        </div>
+        <div class="code-box">${esc(prettyJSON(this.selectedReq.route_reason_json))}</div>
+      </div>` : ''}`;
+  }
+
+  private renderRequestTable(items: any[], clickable = false): string {
+    if (!items.length) return `<p class="muted">No requests recorded yet.</p>`;
+    const show = (c: string) => !clickable || !this.hiddenCols[c];
+    return `<div class="table-wrap"><table>
+      <thead><tr>
+        <th>Date</th><th>Time</th><th>App</th><th>Requested</th>
+        ${show('resolved') ? '<th>Resolved</th>' : ''}
+        ${show('endpoint') ? '<th>Endpoint</th>' : ''}
+        <th>Status</th><th class="num">Dur</th><th class="num">Prompt</th>
+        ${show('cache') ? '<th class="num">Cache</th>' : ''}
+        ${show('ttft') ? '<th class="num">TTFT</th>' : ''}
+        <th class="num">Output</th>
+        ${show('decode') ? '<th class="num">Decode t/s</th>' : ''}
+        ${show('draft') ? '<th class="num">Draft</th>' : ''}
+        ${show('experts') ? '<th class="num">Experts</th>' : ''}
+      </tr></thead>
+      <tbody>${items.map((r, idx) => {
+        const cls = r.status_code >= 500 ? 'err' : r.status_code >= 400 ? 'warn' : r.status_code >= 200 ? 'ok' : '';
+        const cachePct = r.input_tokens && r.cached_tokens != null ? `${Math.round((r.cached_tokens / r.input_tokens) * 100)}%` : '—';
+        return `<tr ${clickable ? `data-req-idx="${idx}" style="cursor:pointer;"` : ''}>
+          <td>${esc(shortDate(r.started_at))}</td>
+          <td>${esc(shortTime(r.started_at))}</td>
+          <td>${esc(r.app_name || '—')}</td>
+          <td>${esc(r.public_model)}</td>
+          ${show('resolved') ? `<td>${esc(r.resolved_alias || '—')}</td>` : ''}
+          ${show('endpoint') ? `<td>${esc(r.endpoint_id || '—')}</td>` : ''}
+          <td><span class="pill ${cls}">${r.status_code || r.state}</span></td>
+          <td class="num">${(r.total_ms / 1000).toFixed(2)}s</td>
+          <td class="num">${r.input_tokens != null ? r.input_tokens.toLocaleString() : '—'}</td>
+          ${show('cache') ? `<td class="num">${cachePct}</td>` : ''}
+          ${show('ttft') ? `<td class="num">${r.ttft_router_ms != null ? `${(r.ttft_router_ms / 1000).toFixed(2)}s` : '—'}</td>` : ''}
+          <td class="num">${r.output_tokens != null ? r.output_tokens.toLocaleString() : '—'}</td>
+          ${show('decode') ? `<td class="num">${r.decode_tps != null ? r.decode_tps.toFixed(1) : '—'}</td>` : ''}
+          ${show('draft') ? `<td class="num">${r.draft_acceptance != null ? `${Math.round(r.draft_acceptance * 100)}%` : '—'}</td>` : ''}
+          ${show('experts') ? `<td class="num">${r.expert_vram_pct != null ? `${r.expert_vram_pct.toFixed(1)}%` : '—'}</td>` : ''}
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>`;
+  }
+
+  private async viewStats(): Promise<string> {
+    const sq = new URLSearchParams({ range: this.statsRange });
+    if (this.statsFrom) sq.set('from', new Date(this.statsFrom + 'T00:00:00Z').toISOString());
+    if (this.statsTo) sq.set('to', new Date(this.statsTo + 'T23:59:59Z').toISOString());
+    const st = await api(`/api/v1/stats?${sq.toString()}`);
+    const cur = st.currency || '$';
+    const elec = Number(st.electricity_cost || 0);
+    const kwh = Number(st.electricity_kwh || 0);
+    const sav = Number(st.estimated_cost_usd || 0);
+    const net = Number(st.net_savings ?? (sav - elec));
+    const maxApp = Math.max(1, ...(st.by_app || []).map((x: any) => x.input_tokens + x.output_tokens));
+    const maxVirt = Math.max(1, ...(st.by_virtual_model || []).map((x: any) => x.input_tokens + x.output_tokens));
+    const maxAlias = Math.max(1, ...(st.by_alias || []).map((x: any) => x.input_tokens + x.output_tokens));
+    const maxEP = Math.max(1, ...(st.by_endpoint || []).map((x: any) => x.input_tokens + x.output_tokens));
+    const barCard = (title: string, rows: any[], maxVal: number, fillCls = '') => `
+      <div class="card">
+        <div class="card-title">${title}</div>
+        ${rows.map((g: any) => {
+          const tot = g.input_tokens + g.output_tokens;
+          return `<div class="bar-row"><span>${esc(g.key)} <span class="muted">(${g.requests})</span></span><div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${Math.round((tot / maxVal) * 100)}%"></div></div><span class="bar-val">${fmtTok(tot)}</span></div>`;
+        }).join('') || '<p class="muted">No data yet.</p>'}
+      </div>`;
+    return `
+      <div class="space-between mb">
+        <div class="row">
+          ${['24h', '7d', '30d', '365d', 'all'].map((r) => `<button class="btn sm ${this.statsRange === r && !this.statsFrom ? 'primary' : ''}" data-range="${r}">${r}</button>`).join('')}
+          <input id="st-from" type="date" value="${esc(this.statsFrom || rangeDates(this.statsRange)[0])}" title="Custom from date" />
+          <input id="st-to" type="date" value="${esc(this.statsTo || rangeDates(this.statsRange)[1])}" title="Custom to date" />
+          <button class="btn sm" id="st-apply-dates">Apply</button>
+        </div>
+        <span class="pill">unknown usage rows: ${st.unknown_usage_count || 0}</span>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-title"><span>Total Tokens</span><span class="pill">${(st.time_series || []).length} pts</span></div>
+          <div class="hero-value">${fmtTok((st.input_tokens || 0) + (st.output_tokens || 0))}</div>
+          <div class="hero-sub">in ${fmtTok(st.input_tokens || 0)} · out ${fmtTok(st.output_tokens || 0)} · cached ${fmtTok(st.cached_tokens || 0)}</div>
+          ${sparklineSVG((st.time_series || []).map((b: any) => (b.input_tokens || 0) + (b.output_tokens || 0)), 'var(--accent)', 64, (st.time_series || []).map((b: any) => b.bucket))}
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Requests</span><span class="pill">${st.total_requests || 0} req</span></div>
+          <div class="hero-value">${st.total_requests || 0}</div>
+          <div class="hero-sub">ok ${st.success_count || 0} · err ${st.error_count || 0} · cancel ${st.canceled_count || 0} · interrupted ${st.interrupted_count || 0}</div>
+          ${sparklineSVG((st.time_series || []).map((b: any) => b.requests || 0), 'var(--green)', 64, (st.time_series || []).map((b: any) => b.bucket))}
+        </div>
+        <div class="card">
+          <div class="card-title">Estimated Cost Savings</div>
+          <div class="space-between" style="font-size:13px;">
+            <span class="muted">API Savings (per-model)</span><strong class="mono" style="color:var(--green)">${esc(cur)}${sav.toFixed(2)}</strong>
+          </div>
+          ${[...(st.savings_by_endpoint || [])].sort((a: any, b: any) => (b.savings_usd || 0) - (a.savings_usd || 0)).map((ep: any) => `
+          <div class="space-between" style="font-size:11px;margin-top:2px;padding-left:10px;">
+            <span class="muted">↳ ${esc(ep.key)} (${fmtTok((ep.input_tokens || 0) + (ep.output_tokens || 0))} tok)</span><span class="mono">${esc(cur)}${Number(ep.savings_usd || 0).toFixed(3)}</span>
+          </div>`).join('')}
+          <div class="space-between" style="font-size:13px;margin-top:6px;">
+            <span class="muted">Electricity (${kwh.toFixed(3)} kWh)</span><strong class="mono" style="color:var(--yellow)">${esc(cur)}${elec.toFixed(2)}</strong>
+          </div>
+          <div class="space-between" style="font-size:14px;margin-top:6px;padding-top:6px;border-top:1px solid var(--border);">
+            <span>Net Savings</span><strong class="mono" style="color:${net >= 0 ? 'var(--green)' : 'var(--red)'}">${esc(cur)}${net.toFixed(2)}</strong>
+          </div>
+        </div>
+      </div>
+      <div class="grid-2 mt">
+        ${barCard('Token Usage per Application', st.by_app || [], maxApp)}
+        ${barCard('Token Usage per Endpoint', st.by_endpoint || [], maxEP, 'amber')}
+      </div>
+      <div class="grid-2 mt">
+        ${barCard('Token Usage per Virtual Model (LLM:*)', st.by_virtual_model || [], maxVirt, 'amber')}
+        ${barCard('Token Usage per Real Alias / Model (3090:*, 5060ti:*)', st.by_alias || [], maxAlias)}
+      </div>
+      <div class="card mt">
+        <div class="card-title">Latency & Throughput Percentiles</div>
+        <div class="row mono" style="gap:24px;">
+          <span>Duration p50/p95/p99: ${Math.round(st.duration_p50_ms || 0)} / ${Math.round(st.duration_p95_ms || 0)} / ${Math.round(st.duration_p99_ms || 0)} ms</span>
+          <span>TTFT p50/p95/p99: ${st.ttft_p50_ms != null ? `${Math.round(st.ttft_p50_ms)} / ${Math.round(st.ttft_p95_ms)} / ${Math.round(st.ttft_p99_ms)} ms` : '—'}</span>
+        </div>
+      </div>`;
+  }
+
+  private async viewApps(): Promise<string> {
+    const res = await api('/api/v1/apps');
+    const apps: any[] = res.items || [];
+    const credLists = await Promise.all(apps.map((a) => api(`/api/v1/apps/${a.id}/credentials`).catch(() => ({ items: [] }))));
+    return `
+      ${this.lastCreatedKey ? `<div class="toast"><strong>Copy this API key now (shown once only):</strong> <code>${esc(this.lastCreatedKey)}</code></div>` : ''}
+      <div class="card mb">
+        <div class="card-title">Create App (optional: set an existing API key immediately)</div>
+        <form id="app-form" class="row">
+          <input id="app-name" placeholder="e.g. Hermes, Home Assistant" required />
+          <input id="app-allowed" placeholder="Allowed models (* or comma list)" value="*" style="min-width:220px" />
+          <input id="app-key" type="password" placeholder="Optional existing API key" style="min-width:200px" />
+          <input id="app-rpm" type="number" min="0" placeholder="RPM (0=∞)" title="Requests per minute (0 = unlimited)" style="width:105px" />
+          <input id="app-tpm" type="number" min="0" placeholder="TPM (0=∞)" title="Tokens per minute (0 = unlimited)" style="width:105px" />
+          <input id="app-daily" type="number" min="0" placeholder="Daily tok (0=∞)" title="Daily token limit (0 = unlimited)" style="width:125px" />
+          <input id="app-exp" type="number" placeholder="Expiry days (0=never)" style="width:140px" />
+          <button class="btn primary sm" type="submit">Add App</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="space-between mb">
+          <strong>Apps & Credentials (${apps.length})</strong>
+          <div class="row">
+            <input id="app-search" placeholder="Search app, ID, model, key..." value="${esc(this.appSearch)}" style="min-width:220px;" />
+            <label class="muted" style="font-size:11px;"><input id="toggle-revoked" type="checkbox" ${this.showRevoked ? 'checked' : ''} /> Show revoked keys</label>
+          </div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>App</th><th>Allowed Models</th><th>Keys</th><th>Actions</th></tr></thead>
+          <tbody>${apps.map((a, i) => {
+            const allCreds: any[] = credLists[i]?.items || [];
+            const q = this.appSearch.trim().toLowerCase();
+            if (q) {
+              const hay = [a.name, a.id, ...(a.allowed_models || []), ...allCreds.map((c: any) => c.prefix || '')].join(' ').toLowerCase();
+              if (!hay.includes(q)) return '';
+            }
+            const creds = this.showRevoked ? allCreds : allCreds.filter((c) => !c.revoked_at);
+            const isEd = this.editingApp && this.editingApp.id === a.id;
+            return `<tr>
+              <td><strong>${esc(a.name)}</strong><div class="muted">${esc(a.id)}${(a.rpm_limit || a.tpm_limit || a.daily_token_limit) ? ` · limits: ${a.rpm_limit || '∞'} rpm / ${a.tpm_limit || '∞'} tpm / ${a.daily_token_limit || '∞'} day` : ''}</div></td>
+              <td>${esc((a.allowed_models || []).join(', '))}</td>
+              <td>${creds.map((c) => {
+                const shown = this.revealedKeys[c.id];
+                const canShow = !c.revoked_at && this.user?.role === 'admin';
+                const eyeBtn = canShow
+                  ? `<button class="btn sm" data-reveal="${c.id}" style="${c.has_reveal ? '' : 'opacity:0.45;'}" title="${c.has_reveal ? (shown ? 'Hide key' : 'Reveal key') : 'Legacy key created before v0.2.2 — rotate/re-import to enable reveal'}">${shown ? '🙈' : '👁'}</button>`
+                  : '';
+                const copyBtn = canShow
+                  ? `<button class="btn sm" data-copy-cred="${c.id}" style="${c.has_reveal ? '' : 'opacity:0.45;'}" title="Copy API key">📋</button>`
+                  : '';
+                return `<div class="row" style="margin:2px 0;">
+                  <code>${esc(shown || c.prefix)}</code>
+                  ${eyeBtn}${copyBtn}
+                  ${c.revoked_at ? '<span class="pill err">revoked</span>' : `<button class="btn sm" data-revoke="${c.id}">Revoke</button>`}
+                  <button class="btn sm danger" data-del-cred="${c.id}" title="Permanently delete key">Delete</button>
+                </div>`;
+              }).join('') || '—'}</td>
+              <td><div class="row">
+                <button class="btn sm" data-edit-app="${a.id}">Edit</button>
+                <button class="btn sm" data-newkey="${a.id}">Generate Key</button>
+                <button class="btn sm danger" data-del-app="${a.id}" data-del-app-name="${esc(a.name)}">Delete App</button>
+              </div></td>
+            </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="4">
+              <form id="edit-app-form">
+                <div class="grid-2">
+                  <div class="field"><label>Allowed Models (* or comma-separated)</label><input id="ea-allowed" value="${esc((this.editingApp.allowed_models || ['*']).join(', '))}" placeholder="* or comma-separated models" /></div>
+                  <div class="field"><label>Requests / Minute (RPM, 0 = unlimited)</label><input id="ea-rpm" type="number" min="0" value="${this.editingApp.rpm_limit || 0}" /></div>
+                  <div class="field"><label>Tokens / Minute (TPM, 0 = unlimited)</label><input id="ea-tpm" type="number" min="0" value="${this.editingApp.tpm_limit || 0}" /></div>
+                  <div class="field"><label>Daily Token Limit (0 = unlimited)</label><input id="ea-daily" type="number" min="0" value="${this.editingApp.daily_token_limit || 0}" /></div>
+                </div>
+                <div class="row mt">
+                  <label><input id="ea-enabled" type="checkbox" ${this.editingApp.enabled !== false ? 'checked' : ''} /> Enabled</label>
+                  <button class="btn primary sm" type="submit">Save App</button>
+                  <button class="btn sm" type="button" id="ea-cancel">Cancel</button>
+                </div>
+              </form>
+            </td></tr>` : ''}`;
+          }).join('') || '<tr><td colspan="4" class="muted">No apps configured yet.</td></tr>'}</tbody>
+        </table></div>
+      </div>`;
+  }
+
+  private async saveSnapshot(snap: any, note: string, rename?: { kind: string; old_key: string; new_key: string }) {
+    const payload: any = { expected_version: snap.version, note, snapshot: snap };
+    if (rename && rename.old_key && rename.new_key && rename.old_key !== rename.new_key) {
+      payload.rename = rename;
+    }
+    const saved = await api('/api/v1/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    this.cachedSnap = saved;
+    this.configVersion = saved.version;
+    this.configDraft = JSON.stringify(saved, null, 2);
+    return saved;
+  }
+
+  private async viewEndpoints(): Promise<string> {
+    const [snap, hres] = await Promise.all([
+      api('/api/v1/config'),
+      api('/api/v1/endpoints/health').catch(() => ({ items: [] })),
+    ]);
+    const healthMap: Record<string, any> = {};
+    for (const h of hres.items || []) healthMap[h.id] = h;
+    this.cachedSnap = snap;
+    const isAdmin = this.user?.role === 'admin';
+    const eps: any[] = snap.endpoints || [];
+    const mods: any[] = snap.models || [];
+    const groups: any[] = snap.groups || [];
+    const ee = this.editingEndpoint;
+    const em = this.editingModel;
+
+    return `
+      ${isAdmin ? `
+      <div class="space-between mb">
+        <strong>Concurrency Groups (${groups.length})</strong>
+        <button class="btn primary sm" id="new-group-btn">+ Add Group</button>
+      </div>
+      ${(() => {
+        const buildGroupForm = (g: any) => `<form id="group-form" class="grid-3">
+          <div class="field"><label>ID</label><input id="g-id" required value="${esc(g.id || '')}" placeholder="embed" /></div>
+          <div class="field"><label>Name</label><input id="g-name" required value="${esc(g.name || '')}" /></div>
+          <div class="field"><label>Capacity (slots)</label><input id="g-cap" type="number" min="1" value="${g.capacity ?? 1}" /></div>
+          <div class="field"><label>Max Queue Global</label><input id="g-qglob" type="number" value="${g.max_queue_global ?? 32}" /></div>
+          <div class="field"><label>Max Queue Per App</label><input id="g-qapp" type="number" value="${g.max_queue_per_app ?? 16}" /></div>
+          <div class="field"><label>Queue Policy</label><select id="g-pol">
+            <option value="fifo" ${(g.queue_policy || 'fifo') === 'fifo' ? 'selected' : ''}>fifo</option>
+            <option value="weighted" ${g.queue_policy === 'weighted' ? 'selected' : ''}>weighted (fairness)</option>
+          </select></div>
+          <div class="field"><label>Circuit Fail Threshold</label><input id="g-cf" type="number" value="${g.circuit_fail_threshold ?? 3}" /></div>
+          <div class="field"><label>Circuit Cooldown (sec)</label><input id="g-cc" type="number" value="${g.circuit_cooldown_sec ?? 20}" /></div>
+          <div class="row" style="align-items:flex-end;padding-bottom:10px;">
+            <button class="btn primary sm" type="submit">Save Group</button>
+            <button class="btn sm" type="button" id="g-cancel">Cancel</button>
+          </div>
+        </form>`;
+        return `${this.editingGroup && !groups.some((x: any) => x.id === this.editingGroup.id) ? `<div class="card mb"><div class="card-title"><span>Add Group</span></div>${buildGroupForm(this.editingGroup)}</div>` : ''}
+      <div class="card mb">
+        <div class="table-wrap"><table>
+          <thead><tr><th>ID</th><th>Name</th><th>Capacity</th><th>Queue (Global/App)</th><th>Policy</th><th>Circuit (Fail/Cooldown)</th><th>Actions</th></tr></thead>
+          <tbody>${groups.map((g: any) => {
+            const isEd = this.editingGroup && this.editingGroup.id === g.id;
+            return `<tr>
+              <td><code>${esc(g.id)}</code></td><td>${esc(g.name)}</td><td>${g.capacity}</td>
+              <td>${g.max_queue_global} / ${g.max_queue_per_app}</td><td>${esc(g.queue_policy || 'fifo')}</td>
+              <td>${g.circuit_fail_threshold} / ${g.circuit_cooldown_sec}s</td>
+              <td><div class="row"><button class="btn sm" data-edit-group="${esc(g.id)}">Edit</button> <button class="btn sm danger" data-del-group="${esc(g.id)}">Delete</button></div></td>
+            </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="7">${buildGroupForm(this.editingGroup)}</td></tr>` : ''}`;
+          }).join('')}</tbody>
+        </table></div>
+      </div>`;
+      })()}` : ''}
+      <div class="space-between mb">
+        <strong>Endpoints (${eps.length})</strong>
+        <div class="row">
+          ${isAdmin ? `<button class="btn sm" id="ep-check-all-btn">Check All Health</button>` : ''}
+          ${isAdmin ? `<button class="btn primary sm" id="new-ep-btn">+ Add Endpoint</button>` : ''}
+        </div>
+      </div>
+      ${(() => {
+        const buildEpForm = (item: any) => `<form id="ep-form" class="grid-3">
+          <div class="field"><label>ID</label><input id="ep-id" required value="${esc(item.id || '')}" placeholder="ep-custom" /></div>
+          <div class="field"><label>Name</label><input id="ep-name" required value="${esc(item.name || '')}" placeholder="My Backend" /></div>
+          <div class="field"><label>Base URL</label><input id="ep-url" required value="${esc(item.base_url || '')}" placeholder="http://192.168.29.235:18020/v1" /></div>
+          <div class="field"><label>Adapter</label><select id="ep-adapter">
+            <option value="strata" ${item.adapter === 'strata' ? 'selected' : ''}>strata</option>
+            <option value="basalt" ${item.adapter === 'basalt' ? 'selected' : ''}>basalt</option>
+            <option value="openai" ${item.adapter === 'openai' ? 'selected' : ''}>openai</option>
+            <option value="embedding" ${item.adapter === 'embedding' ? 'selected' : ''}>embedding (llama.cpp / OpenAI)</option>
+            <option value="rerank" ${item.adapter === 'rerank' ? 'selected' : ''}>rerank (Hindsight / TEI)</option>
+            <option value="passthrough" ${item.adapter === 'passthrough' ? 'selected' : ''}>passthrough (decisions / custom)</option>
+          </select></div>
+          <div class="field"><label>Concurrency Group</label><select id="ep-group">${groups.map((g) => `<option value="${esc(g.id)}" ${item.group_id === g.id ? 'selected' : ''}>${esc(g.id)} (${g.capacity})</option>`).join('')}</select></div>
+          <div class="field"><label>API Key (saved encrypted in DB — optional)</label><input id="ep-apikey" type="password" value="" placeholder="${item.has_api_key ? '•••••••• (saved; enter new to replace)' : 'Paste upstream API key here'}" /></div>
+          <div class="field"><label>API Key Ref fallback (env:VAR or file:/path)</label><input id="ep-keyref" value="${esc(item.api_key_ref || '')}" placeholder="optional fallback" /></div>
+          <div class="field"><label>Min Free VRAM MiB (wake guard)</label><input id="ep-vram" type="number" value="${item.min_free_vram_mib ?? 15360}" /></div>
+          <div class="field"><label>Unload Path</label><input id="ep-unload-path" value="${esc(item.unload_path || '')}" placeholder="/v1/unload" /></div>
+          <div class="field"><label>Health Check Interval (min)</label><input id="ep-hc-min" type="number" min="1" value="${item.health_check_min || 5}" /></div>
+          <div class="row" style="align-items:flex-end;padding-bottom:10px;grid-column:1 / -1;">
+            <label><input id="ep-enabled" type="checkbox" ${item.enabled !== false ? 'checked' : ''} /> Enabled</label>
+            <label><input id="ep-hc-enabled" type="checkbox" ${item.health_check_enabled ? 'checked' : ''} /> Health Check (alive alert)</label>
+            <label><input id="ep-req-vram" type="checkbox" ${item.require_vram_to_wake ? 'checked' : ''} /> Require VRAM</label>
+            <label><input id="ep-unload" type="checkbox" ${item.supports_unload ? 'checked' : ''} /> Unload</label>
+            <label title="Allow keyless POST /rerank from private LAN IPs (e.g. Hindsight TEI)"><input id="ep-keyless" type="checkbox" ${item.allow_keyless_lan ? 'checked' : ''} /> Keyless LAN (rerank)</label>
+          </div>
+          <div class="row" style="grid-column:1 / -1;">
+            <button class="btn primary sm" type="submit">Save Endpoint</button>
+            <button class="btn sm" type="button" id="cancel-ep-btn">Cancel</button>
+          </div>
+        </form>`;
+        return `${ee && ee._isNew ? `<div class="card mb"><div class="card-title"><span>Add Endpoint</span></div>${buildEpForm(ee)}</div>` : ''}
+      <div class="grid-2">
+        ${eps.map((ep: any) => {
+          const isEd = ee && !ee._isNew && ee.id === ep.id;
+          return `<div class="card">
+            <div class="space-between">
+              <strong>${esc(ep.name)}</strong>
+              <div class="row">
+                ${ep.health_check_enabled ? (() => {
+                  const hs = healthMap[ep.id];
+                  if (!hs) return `<span class="pill">unchecked</span>`;
+                  return hs.up
+                    ? `<span class="pill ok" title="Checked ${esc(hs.checked_at)}">UP · ${hs.latency_ms}ms</span>`
+                    : `<span class="pill err" title="${esc(hs.error || 'down')} (${esc(hs.checked_at)})">DOWN</span>`;
+                })() : ''}
+                <span class="pill ${ep.enabled ? 'ok' : 'err'}">${ep.enabled ? 'enabled' : 'disabled'}</span>
+                <span class="pill">${esc(ep.adapter)}</span>
+              </div>
+            </div>
+            <div class="hero-sub mt">ID: ${esc(ep.id)} · Base URL: ${esc(ep.base_url)}</div>
+            <div class="hero-sub">Group: ${esc(ep.group_id)} · Key: ${ep.has_api_key ? '<span class="pill ok">saved (encrypted)</span>' : esc(ep.api_key_ref || 'none')} · VRAM guard: ${ep.require_vram_to_wake ? `on (${ep.min_free_vram_mib || 15360} MiB)` : 'off'} · Check: ${ep.health_check_enabled ? `every ${ep.health_check_min || 5}m` : 'off'}</div>
+            <div class="row mt">
+              <button class="btn sm" data-discover="${esc(ep.id)}">Discover /v1/models</button>
+              ${ep.supports_unload ? `<button class="btn sm danger" data-unload="${esc(ep.id)}">Unload</button>` : ''}
+              ${isAdmin ? `<button class="btn sm" data-edit-ep="${esc(ep.id)}">Edit</button>` : ''}
+              ${isAdmin ? `<button class="btn sm danger" data-del-ep="${esc(ep.id)}">Delete</button>` : ''}
+            </div>
+          </div>${isEd ? `<div class="card" style="grid-column:1 / -1;background:var(--surface-2);"><div class="card-title"><span>Edit Endpoint: ${esc(ep.id)}</span></div>${buildEpForm(ee)}</div>` : ''}`;
+        }).join('')}
+      </div>`;
+      })()}
+
+      <div class="space-between mt mb">
+        <strong>Real Models (${mods.length})</strong>
+        ${isAdmin ? `<button class="btn primary sm" id="new-mod-btn">+ Add Model</button>` : ''}
+      </div>
+      ${(() => {
+        const buildModForm = (m: any) => `<form id="mod-form" class="grid-3">
+          <div class="field"><label>ID</label><input id="mod-id" required value="${esc(m.id || '')}" /></div>
+          <div class="field"><label>Endpoint</label><select id="mod-ep">${eps.map((e) => `<option value="${esc(e.id)}" ${m.endpoint_id === e.id ? 'selected' : ''}>${esc(e.id)}</option>`).join('')}</select></div>
+          <div class="field"><label>Upstream Model ID</label><input id="mod-up" required value="${esc(m.upstream_model || '')}" /></div>
+          <div class="field"><label>Display Name</label><input id="mod-disp" value="${esc(m.display_name || '')}" /></div>
+          <div class="field"><label>Context Window</label><input id="mod-ctx" type="number" required value="${m.context_window ?? 262144}" /></div>
+          <div class="field"><label>Max Output Tokens</label><input id="mod-out" type="number" required value="${m.max_output_tokens ?? 32768}" /></div>
+          <div class="field"><label>Price In ($/1M tokens)</label><input id="mod-pin" type="number" step="0.01" value="${m.price_in_per_mtok ?? 0}" /></div>
+          <div class="field"><label>Price Out ($/1M tokens)</label><input id="mod-pout" type="number" step="0.01" value="${m.price_out_per_mtok ?? 0}" /></div>
+          <div class="row" style="grid-column:1 / -1;">
+            <label><input id="cap-text" type="checkbox" ${m.capabilities?.text !== false ? 'checked' : ''} /> Text</label>
+            <label><input id="cap-vision" type="checkbox" ${m.capabilities?.vision ? 'checked' : ''} /> Vision</label>
+            <label><input id="cap-tools" type="checkbox" ${m.capabilities?.tools ? 'checked' : ''} /> Tools</label>
+            <label><input id="cap-reason" type="checkbox" ${m.capabilities?.reasoning ? 'checked' : ''} /> Reasoning</label>
+            <label><input id="cap-struct" type="checkbox" ${m.capabilities?.structured_output ? 'checked' : ''} /> Structured</label>
+            <button class="btn primary sm" type="submit">Save Model</button>
+            <button class="btn sm" type="button" id="cancel-mod-btn">Cancel</button>
+          </div>
+        </form>`;
+        return `${em && em._isNew ? `<div class="card mb"><div class="card-title"><span>Add Real Model</span></div>${buildModForm(em)}</div>` : ''}
+      <div class="card">
+        <div class="table-wrap"><table>
+          <thead><tr><th>ID</th><th>Endpoint</th><th>Upstream Model</th><th>Context</th><th>Max Out</th><th>$/1M In / Out</th><th>Capabilities</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
+          <tbody>${mods.map((m: any) => {
+            const c = m.capabilities || {};
+            const caps = ['text', 'vision', 'tools', 'reasoning', 'structured_output'].filter((k) => c[k]).map((k) => k === 'structured_output' ? 'json' : k).join(', ');
+            const isEd = em && !em._isNew && em.id === m.id;
+            return `<tr>
+              <td><strong>${esc(m.id)}</strong></td><td>${esc(m.endpoint_id)}</td><td>${esc(m.upstream_model)}</td>
+              <td>${(m.context_window || 0).toLocaleString()}</td><td>${(m.max_output_tokens || 0).toLocaleString()}</td>
+              <td>$${(m.price_in_per_mtok ?? 0).toFixed(2)} / $${(m.price_out_per_mtok ?? 0).toFixed(2)}</td>
+              <td>${esc(caps || '—')}</td>
+              ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-mod="${esc(m.id)}">Edit</button> <button class="btn sm danger" data-del-mod="${esc(m.id)}">Delete</button></div></td>` : ''}
+            </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 8 : 7}">${buildModForm(em)}</td></tr>` : ''}`;
+          }).join('')}</tbody>
+        </table></div>
+      </div>`;
+      })()}
+      ${this.discoverResult ? `<div class="card mt"><div class="card-title">Read-only Discovery Preview</div><div class="code-box">${esc(JSON.stringify(this.discoverResult, null, 2))}</div></div>` : ''}`;
+  }
+
+  private async viewAliases(): Promise<string> {
+    const snap = await api('/api/v1/config');
+    this.cachedSnap = snap;
+    const isAdmin = this.user?.role === 'admin';
+    const mods: any[] = snap.models || [];
+    const aliases: any[] = snap.aliases || [];
+    const virtuals: any[] = snap.virtual_models || [];
+    const ev = this.editingVirtual;
+    const ea = this.editingAlias;
+
+    return `
+      <div class="space-between mb">
+        <strong>Virtual Models (${virtuals.length})</strong>
+        ${isAdmin ? `<button class="btn primary sm" id="new-virt-btn">+ Add Virtual Model</button>` : ''}
+      </div>
+      ${(() => {
+        const buildVirtForm = (v: any) => `<form id="virt-form" class="grid-2">
+          <div class="field"><label>Public Name</label><input id="v-name" required value="${esc(v.name || '')}" placeholder="LLM:custom" /></div>
+          <div class="field"><label>Candidates (comma-separated ordered aliases)</label><input id="v-cands" required value="${esc((v.candidates || []).join(', '))}" placeholder="3090:instruct, 5060ti:instruct" /></div>
+          <div class="field"><label>Auto Max Bytes (never labeled tokens)</label><input id="v-bytes" type="number" value="${v.auto_max_bytes ?? 262144}" /></div>
+          <div class="field"><label>Description</label><input id="v-desc" value="${esc(v.description || '')}" /></div>
+          <div class="row" style="grid-column:1 / -1;">
+            <label><input id="v-enabled" type="checkbox" ${v.enabled !== false ? 'checked' : ''} /> Enabled</label>
+            <label><input id="v-queue" type="checkbox" ${v.queue_on_primary !== false ? 'checked' : ''} /> Queue on Primary</label>
+            <label><input id="v-vis" type="checkbox" ${v.require_vision ? 'checked' : ''} /> Require Vision</label>
+            <label><input id="v-tools" type="checkbox" ${v.require_tools ? 'checked' : ''} /> Require Tools</label>
+            <label><input id="v-reason" type="checkbox" ${v.require_reasoning ? 'checked' : ''} /> Require Reasoning</label>
+            <button class="btn primary sm" type="submit">Save Virtual Model</button>
+            <button class="btn sm" type="button" id="cancel-virt-btn">Cancel</button>
+          </div>
+        </form>`;
+        return `${ev && ev._isNew ? `<div class="card mb"><div class="card-title"><span>Add Virtual Model</span></div>${buildVirtForm(ev)}</div>` : ''}
+      <div class="card mb">
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Candidates</th><th>Auto Max Bytes</th><th>Queue Primary</th><th>Status</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
+          <tbody>${virtuals.map((v: any) => {
+            const isEd = ev && !ev._isNew && ev.id === v.id;
+            return `<tr>
+              <td><strong>${esc(v.name)}</strong></td>
+              <td>${esc((v.candidates || []).join(' → '))}</td>
+              <td>${(v.auto_max_bytes || 0).toLocaleString()} B</td>
+              <td>${v.queue_on_primary ? 'yes' : 'no'}</td>
+              <td><span class="pill ${v.enabled ? 'ok' : 'err'}">${v.enabled ? 'on' : 'off'}</span></td>
+              ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-virt="${esc(v.id)}">Edit</button> <button class="btn sm danger" data-del-virt="${esc(v.id)}">Delete</button></div></td>` : ''}
+            </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 6 : 5}">${buildVirtForm(ev)}</td></tr>` : ''}`;
+          }).join('')}
+          </tbody>
+        </table></div>
+      </div>`;
+      })()}
+
+      <div class="space-between mb">
+        <strong>Aliases (${aliases.length})</strong>
+        ${isAdmin ? `<button class="btn primary sm" id="new-alias-btn">+ Add Alias</button>` : ''}
+      </div>
+      ${(() => {
+        const modById: Record<string, any> = {};
+        for (const m of mods) modById[m.id] = m;
+        const modelLabel = (id: string) => {
+          const m = modById[id];
+          return m ? `${m.id} (${m.upstream_model})` : id;
+        };
+        const buildAliasForm = (item: any) => {
+          const d = item.defaults || {};
+          const ap = item.additional_params || {};
+          const liveJSON = JSON.stringify({
+            model: modelLabel(item.model_id),
+            max_tokens: item.max_output_tokens ?? 16384,
+            ...d,
+            ...(Object.keys(ap).length ? ap : {}),
+          }, null, 2);
+          return `<form id="alias-form" class="grid-3">
+            <div class="field"><label>Public Alias Name</label><input id="a-name" required value="${esc(item.name || '')}" placeholder="3090:custom" /></div>
+            <div class="field"><label>Model: ID (Upstream Model)</label><select id="a-model">${mods.map((m) => `<option value="${esc(m.id)}" ${item.model_id === m.id ? 'selected' : ''}>${esc(m.id)} (${esc(m.upstream_model)})</option>`).join('')}</select></div>
+            <div class="field"><label>Swift Profile (Basalt only)</label><select id="a-swift">
+              <option value="">none</option>
+              ${['thinking', 'thinking-quick', 'thinking-tools', 'thinking-coding'].map((p) => `<option value="${p}" ${item.swift_profile === p ? 'selected' : ''}>${p}</option>`).join('')}
+            </select></div>
+            <div class="field"><label>Max Output Tokens</label><input id="a-maxout" type="number" value="${item.max_output_tokens ?? 16384}" /></div>
+            <div class="field"><label>Temperature</label><input id="a-temp" type="number" step="0.05" value="${d.temperature ?? 0.7}" /></div>
+            <div class="field"><label>Top P</label><input id="a-topp" type="number" step="0.05" value="${d.top_p ?? 0.8}" /></div>
+            <div class="field"><label>Reasoning Effort</label><select id="a-effort">
+              ${['none', 'low', 'medium', 'high', 'xhigh'].map((e) => `<option value="${e}" ${(d.reasoning_effort || 'none') === e ? 'selected' : ''}>${e}</option>`).join('')}
+            </select></div>
+            <div class="field"><label>Reasoning Budget Tokens</label><input id="a-budget" type="number" value="${d.reasoning_budget_tokens ?? 0}" /></div>
+            <div class="field"><label>Presence Penalty</label><input id="a-pres" type="number" step="0.1" value="${d.presence_penalty ?? 0}" /></div>
+            <div class="field"><label>Top K</label><input id="a-topk" type="number" step="1" value="${d.top_k ?? ''}" placeholder="e.g. 20" /></div>
+            <div class="field"><label>Min P</label><input id="a-minp" type="number" step="0.01" value="${d.min_p ?? ''}" placeholder="e.g. 0.0" /></div>
+            <div class="field"><label>Repetition Penalty</label><input id="a-rep" type="number" step="0.05" value="${d.repetition_penalty ?? ''}" placeholder="e.g. 1.0" /></div>
+            <div class="field"><label>Additional Params Mode</label><select id="a-add-mode">
+              <option value="defaults" ${(item.additional_params_mode || 'defaults') === 'defaults' ? 'selected' : ''}>Defaults (client values win)</option>
+              <option value="override" ${item.additional_params_mode === 'override' ? 'selected' : ''}>Enforced override (alias values win)</option>
+            </select></div>
+            <div class="field" style="grid-column:1 / -1;"><label>Additional Parameters (JSON object — supports nested objects, ESP, chat_template_kwargs, false/0/null)</label>
+              <textarea id="a-add-params" class="code-box" style="width:100%;min-height:76px;" placeholder='{"chat_template_kwargs": {"enable_thinking": false}}'>${esc(Object.keys(ap).length ? JSON.stringify(ap, null, 2) : '')}</textarea>
+            </div>
+            <div class="field" style="grid-column:1 / -1;"><label>Live Effective Request JSON (auto-updates from fields above; edit & save directly for custom engine shapes)</label>
+              <textarea id="a-live-json" class="code-box" style="width:100%;min-height:110px;">${esc(liveJSON)}</textarea>
+            </div>
+            <div class="row" style="grid-column:1 / -1;">
+              <label><input id="a-enabled" type="checkbox" ${item.enabled !== false ? 'checked' : ''} /> Enabled</label>
+              <label><input id="a-pinned" type="checkbox" ${item.pinned !== false ? 'checked' : ''} /> Pinned</label>
+              <button class="btn primary sm" type="submit">Save Alias</button>
+              <button class="btn sm" type="button" id="cancel-alias-btn">Cancel</button>
+            </div>
+          </form>`;
+        };
+        return `
+        ${ea && ea._isNew ? `<div class="card mb"><div class="card-title"><span>Add Alias</span></div>${buildAliasForm(ea)}</div>` : ''}
+        <div class="card">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Model: ID (Upstream Model)</th><th>Pinned</th><th>Swift Profile</th><th>Max Out</th><th>Params</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
+            <tbody>${aliases.map((a: any) => {
+              const d = a.defaults || {};
+              const ap = a.additional_params || {};
+              const espTag = 'experimental_speed_projection' in ap
+                ? ` · <span class="pill ${ap.experimental_speed_projection ? 'ok' : 'warn'}">ESP=${String(ap.experimental_speed_projection)}</span>`
+                : '';
+              const extraTag = Object.keys(ap).length && !('experimental_speed_projection' in ap)
+                ? ` · <span class="pill">+${Object.keys(ap).length} param</span>`
+                : '';
+              const isEditing = ea && !ea._isNew && ea.id === a.id;
+              return `<tr>
+                <td><strong>${esc(a.name)}</strong></td>
+                <td>${esc(modelLabel(a.model_id))}</td>
+                <td>${a.pinned ? '<span class="pill accent">pinned</span>' : 'auto'}</td>
+                <td>${esc(a.swift_profile || '—')}</td>
+                <td>${a.max_output_tokens || '—'}</td>
+                <td>t=${d.temperature ?? '—'} p=${d.top_p ?? '—'} k=${d.top_k ?? '—'} eff=${d.reasoning_effort ?? '—'} b=${d.reasoning_budget_tokens ?? '—'}${espTag}${extraTag}</td>
+                ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-alias="${esc(a.id)}">Edit</button> <button class="btn sm danger" data-del-alias="${esc(a.id)}">Delete</button></div></td>` : ''}
+              </tr>${isEditing ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 7 : 6}">${buildAliasForm(ea)}</td></tr>` : ''}`;
+            }).join('')}</tbody>
+          </table></div>
+        </div>`;
+      })()}`;
+  }
+
+  private async viewSimulator(): Promise<string> {
+    const [snap, appsRes] = await Promise.all([
+      api('/api/v1/config'),
+      api('/api/v1/apps').catch(() => ({ items: [] })),
+    ]);
+    this.cachedSnap = snap;
+    const names = [...(snap.virtual_models || []).map((v: any) => v.name), ...(snap.aliases || []).map((a: any) => a.name)];
+    const aliasNames: string[] = (snap.aliases || []).map((a: any) => a.name);
+    const groupIds: string[] = (snap.groups || []).map((g: any) => g.id);
+    const appNames: string[] = (appsRes.items || []).map((a: any) => a.name);
+    const now = new Date();
+    const curDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const curTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const rules: any[] = [...(snap.routing_rules || [])].sort((a: any, b: any) => (a.priority ?? 50) - (b.priority ?? 50));
+
+    const buildRuleForm = (r: any) => {
+      const trigs: any[] = Array.isArray(r._triggers) ? r._triggers : [];
+      const conds: any[] = Array.isArray(r._conds) ? r._conds : [];
+      const acts: any[] = Array.isArray(r._actions) ? r._actions : [];
+      const renderBlock = (kind: 'trigger' | 'cond' | 'act', b: any, i: number) => {
+        const cls = kind === 'cond' ? 'ha-block cond' : kind === 'act' ? 'ha-block act' : 'ha-block';
+        let body = '';
+        if (b.type === 'app') {
+          body = `<strong>App</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value"><option value="">Select app...</option>${appNames.map((n) => `<option value="${esc(n)}" ${b.value === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+        } else if (b.type === 'model') {
+          body = `<strong>Model prefix</strong> <input data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value" value="${esc(b.value || '')}" placeholder="e.g. LLM: or 3090:thinking" />`;
+        } else if (b.type === 'time') {
+          body = `<strong>Time window</strong> <input type="time" data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="from" value="${esc(b.from || '17:00')}" /> to <input type="time" data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="to" value="${esc(b.to || '21:00')}" />`;
+        } else if (b.type === 'days') {
+          const curVal = String(b.value || 'weekdays');
+          const daySet = new Set(curVal === 'weekdays' ? ['mon','tue','wed','thu','fri'] : curVal === 'weekends' ? ['sat','sun'] : curVal.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+          const chips = [['mon','Mon'],['tue','Tue'],['wed','Wed'],['thu','Thu'],['fri','Fri'],['sat','Sat'],['sun','Sun']].map(([k, lbl]) =>
+            `<button type="button" class="month-chip ${daySet.has(k) ? 'on' : ''}" data-rb-day="${kind}:${i}:${k}">${lbl}</button>`
+          ).join('');
+          body = `<strong>Days</strong> <button type="button" class="btn sm ${curVal === 'weekdays' ? 'primary' : ''}" data-rb-daypreset="${kind}:${i}:weekdays">Weekdays</button> <button type="button" class="btn sm ${curVal === 'weekends' ? 'primary' : ''}" data-rb-daypreset="${kind}:${i}:weekends">Weekends</button> <div class="month-chips">${chips}</div>`;
+        } else if (b.type === 'bytes') {
+          body = `<strong>Min payload bytes</strong> <input type="number" min="0" data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value" value="${b.value ?? 65536}" style="width:120px;" />`;
+        } else if (b.type === 'group_busy') {
+          body = `<strong>Group is busy</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value">${groupIds.map((g) => `<option value="${esc(g)}" ${b.value === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>`;
+        } else if (b.type === 'route_alias') {
+          body = `<strong>Route to Alias</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value">${aliasNames.map((n) => `<option value="${esc(n)}" ${b.value === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+        } else if (b.type === 'route_group') {
+          body = `<strong>Route to Group</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value">${groupIds.map((g) => `<option value="${esc(g)}" ${b.value === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>`;
+        } else {
+          body = `<strong>Action</strong> <span class="pill">${esc(b.type)}</span>`;
+        }
+        return `<div class="${cls}"><div class="row">${body}</div><button class="btn sm danger" type="button" data-rb-del="${kind}:${i}" title="Remove">×</button></div>`;
+      };
+      const pickerModal = this.rulePicker ? (() => {
+        const opts: Array<[string, string, string]> = this.rulePicker === 'trigger' ? [
+          ['app', 'App', 'Trigger on requests from a specific app'],
+          ['model', 'Model', 'Trigger on model name or prefix'],
+          ['group_busy', 'Group busy', 'Trigger when a concurrency group is full'],
+        ] : this.rulePicker === 'condition' ? [
+          ['app', 'App equals', 'Only match a specific app'],
+          ['model', 'Model prefix', 'Only match a model prefix'],
+          ['time', 'Time window', 'Between start and end HH:MM'],
+          ['days', 'Days', 'Weekdays or weekends only'],
+          ['bytes', 'Min payload bytes', 'Payload size threshold'],
+        ] : [
+          ['route_alias', 'Route to Alias', 'Send directly to a specific alias'],
+          ['route_group', 'Route to Group', 'Send directly to a specific group'],
+          ['prefer_primary', 'Prefer primary', 'Keep traffic on primary GPU'],
+          ['prefer_secondary', 'Prefer secondary', 'Send traffic to secondary GPU'],
+          ['pin_primary', 'Pin primary', 'Never overflow to secondary'],
+          ['skip_secondary', 'Skip secondary', 'Do not use secondary backend'],
+        ];
+        return `<div class="modal-backdrop" id="rp-backdrop"><div class="modal-box">
+          <div class="space-between mb"><strong>Add ${this.rulePicker}</strong><button class="btn sm" type="button" id="rp-cancel">Cancel</button></div>
+          <div class="ha-picker-grid">
+            ${opts.map(([type, title, desc]) => `<button class="ha-picker-item" type="button" data-rp-pick="${this.rulePicker}:${type}"><strong>${title}</strong><span class="muted" style="font-size:11px;">${desc}</span></button>`).join('')}
+          </div>
+        </div></div>`;
+      })() : '';
+      return `<form id="rule-form">
+        <div class="grid-3 mb">
+          <div class="field"><label>Name</label><input id="rl-name" required value="${esc(r.name || '')}" placeholder="e.g. Hermes Evening 5060 Ti" /></div>
+          <div class="field"><label>Rule ID</label><input id="rl-id" required value="${esc(r.id || '')}" placeholder="rule-hermes-evening" /></div>
+          <div class="field"><label>Priority (lower runs first)</label><input id="rl-prio" type="number" value="${r.priority ?? 10}" /></div>
+        </div>
+        <div class="ha-section">
+          <div class="ha-section-title">When <span class="muted">(triggers)</span></div>
+          ${trigs.length ? trigs.map((b, i) => renderBlock('trigger', b, i)).join('') : `<div class="muted mb" style="font-size:11px;">No triggers added yet.</div>`}
+          <button class="btn sm ha-add-btn" type="button" data-rp-open="trigger">+ Add trigger</button>
+        </div>
+        <div class="ha-section">
+          <div class="ha-section-title">And if <span class="muted">(optional conditions)</span></div>
+          ${conds.length ? conds.map((b, i) => renderBlock('cond', b, i)).join('') : `<div class="muted mb" style="font-size:11px;">No conditions added yet.</div>`}
+          <button class="btn sm ha-add-btn" type="button" data-rp-open="condition">+ Add condition</button>
+        </div>
+        <div class="ha-section">
+          <div class="ha-section-title">Then do <span class="muted">(actions)</span></div>
+          ${acts.length ? acts.map((b, i) => renderBlock('act', b, i)).join('') : `<div class="muted mb" style="font-size:11px;">No actions added yet.</div>`}
+          <button class="btn sm ha-add-btn" type="button" data-rp-open="action">+ Add action</button>
+        </div>
+        <div class="row mt">
+          <label><input id="rl-en" type="checkbox" ${r.enabled !== false ? 'checked' : ''} /> Enabled</label>
+          <button class="btn primary sm" type="submit">Save Rule</button>
+          <button class="btn sm" type="button" id="rl-cancel">Cancel</button>
+        </div>
+      </form>${pickerModal}`;
+    };
+
+    const ruleFlowHTML = (r: any) => {
+      const conds: string[] = [];
+      if (r.match_app) conds.push(`App = ${r.match_app}`);
+      if (r.match_model) conds.push(`Model ~ ${r.match_model}`);
+      if (r.time_from && r.time_to) conds.push(`${r.time_from}–${r.time_to}`);
+      if (r.days) conds.push(r.days);
+      if (r.min_bytes > 0) conds.push(`>= ${r.min_bytes.toLocaleString()} B`);
+      if (!conds.length) conds.push('Any request');
+      let dest = r.action;
+      if (r.action === 'route_alias' && r.target_alias) dest = r.target_alias;
+      if (r.action === 'route_group' && r.target_group) dest = `group:${r.target_group}`;
+      return `<div class="rule-flow">
+        <span class="rule-node if">IF ${esc(conds.join(' & '))}</span>
+        <span class="rule-arrow" title="Animated active route"></span>
+        <span class="rule-node then">THEN ${esc(dest)}</span>
+      </div>`;
+    };
+
+    const simDec = this.simResult?.decision;
+    const simAnimHTML = simDec ? `
+      <div class="sim-stage">
+        <div class="sim-step">1. Request<br><strong>${esc(simDec.public_model)}</strong></div>
+        <span class="rule-arrow"></span>
+        <div class="sim-step accent">2. Rules Matched<br><strong>${simDec.matched_rules?.length ? esc(simDec.matched_rules.join(', ')) : 'Default tier'}</strong></div>
+        <span class="rule-arrow"></span>
+        <div class="sim-step ok">3. Routed To<br><strong>${esc(simDec.chosen_alias)} (${esc(simDec.chosen_group)})</strong></div>
+        <span class="rule-arrow"></span>
+        <div class="sim-step">4. Upstream<br><strong>${esc(simDec.upstream_model)}</strong></div>
+      </div>` : '';
+
+    return `
+      <div class="card mb">
+        <div class="card-title"><span>Route Simulator (Test Any Condition)</span></div>
+        <form id="sim-form" class="grid-3">
+          <div class="field"><label>Public Model</label><select id="sim-model">${names.map((n) => `<option ${this.simDraft?.model === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+          <div class="field"><label>App</label><select id="sim-app"><option value="">Any app</option>${appNames.map((n) => `<option value="${esc(n)}" ${this.simDraft?.app_name === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+          <div class="field"><label>Payload Size (bytes)</label><input id="sim-bytes" type="number" value="${this.simDraft?.payload_bytes ?? 1024}" /></div>
+          <div class="field"><label>Date</label><input id="sim-date" type="date" value="${esc(this.simDraft?.date || curDate)}" /></div>
+          <div class="field"><label>Time (24h)</label><input id="sim-time" type="time" value="${esc(this.simDraft?.time || curTime)}" /></div>
+          <div class="row" style="align-items:flex-end;padding-bottom:10px;">
+            <label><input id="sim-media" type="checkbox" ${this.simDraft?.has_media ? 'checked' : ''} /> Images</label>
+            <label><input id="sim-tools" type="checkbox" ${this.simDraft?.has_tools ? 'checked' : ''} /> Tools</label>
+            <button class="btn primary sm" type="submit">Simulate</button>
+          </div>
+        </form>
+        ${simAnimHTML}
+        ${this.simResult ? `<details class="mt"><summary class="muted" style="cursor:pointer;">Show Full Decision & Effective JSON</summary><div class="code-box mt">${esc(JSON.stringify(this.simResult, null, 2))}</div></details>` : ''}
+      </div>
+
+      <div class="space-between mb">
+        <div><strong>Automations / Tiered Routing Rules (${rules.length})</strong> <span class="muted" style="font-size:11px;">(Higher rows run first and override general group rules below)</span></div>
+        <button class="btn primary sm" id="new-rule-btn">+ Add Automation</button>
+      </div>
+      ${this.editingRule && !this.editingRule._existing ? `<div class="card mb"><div class="card-title"><span>New Automation (IF → THEN)</span></div>${buildRuleForm(this.editingRule)}</div>` : ''}
+      <div class="card">
+        <div class="table-wrap"><table>
+          <thead><tr><th>Tier</th><th>Name</th><th>Rule Flow (IF → THEN)</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>${rules.map((r: any, idx: number) => {
+            const isEd = this.editingRule && this.editingRule._existing && this.editingRule.id === r.id;
+            return `<tr>
+              <td><div class="row" style="gap:3px;">
+                <span class="pill">${r.priority}</span>
+                <button class="btn sm" type="button" data-move-rule="${esc(r.id)}:-1" ${idx === 0 ? 'disabled' : ''} title="Move higher priority">↑</button>
+                <button class="btn sm" type="button" data-move-rule="${esc(r.id)}:1" ${idx === rules.length - 1 ? 'disabled' : ''} title="Move lower priority">↓</button>
+              </div></td>
+              <td><strong>${esc(r.name)}</strong></td>
+              <td>${ruleFlowHTML(r)}</td>
+              <td><button class="btn sm ${r.enabled ? 'ok' : ''}" data-toggle-rule="${esc(r.id)}">${r.enabled ? 'on' : 'off'}</button></td>
+              <td><div class="row"><button class="btn sm" data-edit-rule="${esc(r.id)}">Edit</button> <button class="btn sm danger" data-del-rule="${esc(r.id)}">Delete</button></div></td>
+            </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="5">${buildRuleForm(this.editingRule)}</td></tr>` : ''}`;
+          }).join('') || '<tr><td colspan="5" class="muted">No automations yet. Click <strong>+ Add Automation</strong> to create an IF → THEN rule.</td></tr>'}</tbody>
+        </table></div>
+      </div>`;
+  }
+
+  private async viewSettings(): Promise<string> {
+    const [snap, hlpRes] = await Promise.all([
+      api('/api/v1/config'),
+      api('/api/v1/helpers').catch(() => ({ items: [] })),
+    ]);
+    const helperItems: any[] = hlpRes.items || [];
+    const hlpMap: Record<string, any> = {};
+    for (const hi of helperItems) hlpMap[hi.id] = hi;
+    this.cachedSnap = snap;
+    if (!this.configDraft || this.configVersion !== snap.version) {
+      this.configDraft = JSON.stringify(snap, null, 2);
+      this.configVersion = snap.version;
+    }
+    const oidc = snap.security?.oidc || {};
+    const srv = snap.server || {};
+    const sec = snap.security || {};
+    const sto = snap.storage || {};
+    const groups: any[] = snap.groups || [];
+    const eg = this.editingGroup;
+    const secOpen = (key: string) => this.openSettingsSec === key;
+    const hls: any[] = snap.helpers || [];
+    const eh = this.editingHelper;
+    const buildHlpForm = (h: any) => `<form id="helper-form" class="grid-2">
+          <div class="field"><label>Name</label><input id="hlp-name" required value="${esc(h.name || '')}" placeholder="e.g. gpu-docker (N305)" /></div>
+          <div class="field"><label>Helper URL</label><input id="hlp-url" required value="${esc(h.url || '')}" placeholder="http://192.168.29.100:18030" /></div>
+          <div class="field" style="grid-column:1 / -1;"><label>API Key (from helper UI — stored encrypted)</label><input id="hlp-key" type="password" value="" placeholder="${h.has_api_key ? '•••••••• (saved; enter new to replace)' : 'Paste rlm-hlp-... key'}" /></div>
+          <div class="row" style="grid-column:1 / -1;gap:14px;">
+            <label><input id="hlp-en" type="checkbox" ${h.enabled !== false ? 'checked' : ''} /> Enabled</label>
+            <label><input id="hlp-ov" type="checkbox" ${h.show_in_overview !== false ? 'checked' : ''} /> Show in Overview</label>
+            <label><input id="hlp-sys" type="checkbox" ${h.show_in_system !== false ? 'checked' : ''} /> Show in System</label>
+            <button class="btn primary sm" type="submit">Save Helper</button>
+            <button class="btn sm" type="button" id="hlp-cancel">Cancel</button>
+          </div>
+        </form>`;
+
+    const sections: Array<{ key: string; title: string; summary: string; body: () => string }> = [
+      {
+        key: 'server',
+        title: 'Server & Timeouts',
+        summary: `${Math.round((srv.max_body_bytes || 33554432) / 1048576)} MiB body · ${srv.total_timeout_sec ?? 900}s total · ${srv.queue_timeout_sec ?? 840}s queue`,
+        body: () => `<form id="server-form" class="grid-3">
+          <div class="field"><label>Max Body (MiB)</label><input id="sv-maxbody" type="number" value="${Math.round((srv.max_body_bytes || 33554432) / 1048576)}" /></div>
+          <div class="field"><label>Max SSE Event (MiB)</label><input id="sv-maxsse" type="number" value="${Math.round((srv.max_sse_event_bytes || 4194304) / 1048576)}" /></div>
+          <div class="field"><label>Queue Timeout (sec)</label><input id="sv-qt" type="number" value="${srv.queue_timeout_sec ?? 840}" /></div>
+          <div class="field"><label>Connect Timeout (sec)</label><input id="sv-ct" type="number" value="${srv.connect_timeout_sec ?? 15}" /></div>
+          <div class="field"><label>Header Timeout (sec)</label><input id="sv-ht" type="number" value="${srv.header_timeout_sec ?? 120}" /></div>
+          <div class="field"><label>Stream Idle Timeout (sec)</label><input id="sv-sit" type="number" value="${srv.stream_idle_timeout_sec ?? 120}" /></div>
+          <div class="field"><label>Total Timeout (sec)</label><input id="sv-tt" type="number" value="${srv.total_timeout_sec ?? 900}" /></div>
+          <div class="field"><label>Heartbeat Interval (sec)</label><input id="sv-hb" type="number" value="${srv.heartbeat_interval_sec ?? 15}" /></div>
+          <div class="field"><label>Shutdown Grace (sec)</label><input id="sv-sg" type="number" value="${srv.shutdown_grace_sec ?? 30}" /></div>
+          <div class="row" style="grid-column:1 / -1;">
+            <label><input id="sv-mauth" type="checkbox" ${srv.metrics_require_auth !== false ? 'checked' : ''} /> Require auth for /metrics</label>
+            <label><input id="sv-ahealth" type="checkbox" ${srv.allow_unauthed_health !== false ? 'checked' : ''} /> Allow unauthed /health</label>
+            <label><input id="sv-fclosed" type="checkbox" ${srv.fail_closed_accounting ? 'checked' : ''} /> Fail-closed accounting</label>
+            <button class="btn primary sm" type="submit">Save Server Settings</button>
+            <button class="btn sm" type="button" data-close-sec>Cancel</button>
+          </div>
+        </form>`,
+      },
+      {
+        key: 'security',
+        title: 'Security & Retention',
+        summary: `${sec.session_ttl_hours ?? 24}h session · ${sto.retention_days ?? 90}d retention · ${(sto.max_requests ?? 500000).toLocaleString()} max req`,
+        body: () => `<form id="sec-sto-form" class="grid-3">
+          <div class="field"><label>Session TTL (hours)</label><input id="ss-ttl" type="number" value="${sec.session_ttl_hours ?? 24}" /></div>
+          <div class="field"><label>Trusted Proxy CIDRs (CSV)</label><input id="ss-cidrs" value="${esc((sec.trusted_proxy_cidrs || []).join(', '))}" /></div>
+          <div class="field"><label>Retention Days</label><input id="st-ret" type="number" value="${sto.retention_days ?? 90}" /></div>
+          <div class="field"><label>Max Requests</label><input id="st-maxr" type="number" value="${sto.max_requests ?? 500000}" /></div>
+          <div class="field"><label>Checkpoint Interval (sec)</label><input id="st-cp" type="number" value="${sto.checkpoint_interval_sec ?? 60}" /></div>
+          <div class="field"><label>Backup Dir</label><input id="st-bdir" value="${esc(sto.backup_dir || '/data/backups')}" /></div>
+          <div class="row" style="grid-column:1 / -1;">
+            <label><input id="ss-csec" type="checkbox" ${sec.cookie_secure ? 'checked' : ''} /> Secure Cookie (HTTPS)</label>
+            <label><input id="ss-th" type="checkbox" ${sec.trusted_header_sso ? 'checked' : ''} /> Trusted-Header SSO</label>
+            <button class="btn primary sm" type="submit">Save Security & Storage</button>
+            <button class="btn sm" type="button" data-close-sec>Cancel</button>
+          </div>
+        </form>`,
+      },
+      {
+        key: 'helpers',
+        title: 'Helper Nodes',
+        summary: `<span class="pill">${hls.length} configured</span>`,
+        body: () => `
+        <div class="space-between mb">
+          <span class="muted" style="font-size:12px;">Connect remote routeLLM containers running with <code>HELPER=true</code>.</span>
+          <button class="btn primary sm" type="button" id="hlp-add-btn">+ Add Helper Node</button>
+        </div>
+        ${eh && eh._isNew ? `<div class="mb" style="padding:10px;border:1px solid var(--accent);border-radius:6px;">${buildHlpForm(eh)}</div>` : ''}
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>URL</th><th>Status</th><th>Options</th><th>Actions</th></tr></thead>
+          <tbody>${hls.map((h: any) => {
+            const st = hlpMap[h.id];
+            const pill = !h.enabled ? `<span class="pill">disabled</span>`
+              : st?.up ? `<span class="pill ok">UP · ${st.gpu_count || 0} GPU${st.gpu_count === 1 ? '' : 's'}</span>`
+              : st?.error ? `<span class="pill err" title="${esc(st.error)}">DOWN</span>`
+              : `<span class="pill">pending</span>`;
+            const opts = [h.show_in_overview !== false ? 'overview' : '', h.show_in_system !== false ? 'system' : ''].filter(Boolean).join(', ') || 'none';
+            const isEd = eh && !eh._isNew && eh.id === h.id;
+            return `<tr>
+              <td><strong>${esc(h.name)}</strong><div class="muted">${esc(h.id)}</div></td>
+              <td><code>${esc(h.url)}</code></td>
+              <td>${pill}</td>
+              <td>${esc(opts)}</td>
+              <td><div class="row">
+                <button class="btn sm" type="button" data-edit-hlp="${esc(h.id)}">Edit</button>
+                <button class="btn sm danger" type="button" data-del-hlp="${esc(h.id)}">Delete</button>
+              </div></td>
+            </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="5">${buildHlpForm(eh)}</td></tr>` : ''}`;
+          }).join('') || `<tr><td colspan="5" class="muted">No helper nodes yet. Deploy a routeLLM container with <code>HELPER=true</code> and add it here.</td></tr>`}</tbody>
+        </table></div>`,
+      },
+      {
+        key: 'mcp',
+        title: 'MCP',
+        summary: `<span class="pill ${snap.mcp?.enabled ? 'ok' : ''}">${snap.mcp?.enabled ? 'enabled' : 'disabled'}</span> <span class="muted">POST ${esc(window.location.origin)}/mcp</span>`,
+        body: () => `<form id="mcp-form">
+          <div class="field"><label><input id="mcp-enabled" type="checkbox" ${snap.mcp?.enabled ? 'checked' : ''} /> Allow read and write agent access</label></div>
+          <div class="field"><label><input id="mcp-lan" type="checkbox" ${snap.mcp?.allow_lan !== false ? 'checked' : ''} /> Allow 0.0.0.0 / local-network connections</label></div>
+          <div class="field"><label><input id="mcp-auth" type="checkbox" ${snap.mcp?.require_auth !== false ? 'checked' : ''} /> Require HTTP bearer authentication</label></div>
+          <div class="field">
+            <label>Bearer token</label>
+            <input id="mcp-token" type="password" value="${esc(snap.mcp?.token || '')}" placeholder="Click Generate token or paste your own" style="max-width:440px;" />
+          </div>
+          <div class="row mt">
+            <button class="btn sm" type="button" id="mcp-gen-btn">Generate token</button>
+            <button class="btn sm" type="button" id="mcp-copy-btn">Copy MCP connection</button>
+            <button class="btn primary sm" type="submit">Save MCP Settings</button>
+            <button class="btn sm" type="button" data-close-sec>Cancel</button>
+          </div>
+          <div class="muted mt" style="font-size:11px;">LAN HTTP is unencrypted. Use trusted clients and keep authentication enabled.</div>
+        </form>`,
+      },
+      {
+        key: 'oidc',
+        title: 'OIDC',
+        summary: `<span class="pill ${oidc.enabled ? 'ok' : ''}">${oidc.enabled ? 'enabled' : 'disabled'}</span>${oidc.issuer_url ? ` <span class="muted">${esc(oidc.issuer_url)}</span>` : ''}`,
+        body: () => `<form id="oidc-form" class="grid-2">
+          <div class="field"><label>Issuer URL</label><input id="o-issuer" value="${esc(oidc.issuer_url || '')}" placeholder="https://auth.example.com" /></div>
+          <div class="field"><label>Client ID</label><input id="o-client-id" value="${esc(oidc.client_id || '')}" placeholder="routellm" /></div>
+          <div class="field"><label>Client Secret Ref (env:VAR or file:/path)</label><input id="o-secret-ref" value="${esc(oidc.client_secret_ref || '')}" placeholder="env:OIDC_CLIENT_SECRET" /></div>
+          <div class="field"><label>Redirect / Callback URL</label><input id="o-redirect" value="${esc(oidc.redirect_url || '')}" placeholder="https://llm.example.com/api/v1/auth/oidc/callback" /></div>
+          <div class="field"><label>Scopes (comma-separated)</label><input id="o-scopes" value="${esc((oidc.scopes || ['openid', 'profile', 'email', 'groups']).join(', '))}" /></div>
+          <div class="field"><label>Group Claim</label><input id="o-claim" value="${esc(oidc.group_claim || 'groups')}" /></div>
+          <div class="field"><label>Admin Groups (comma-separated)</label><input id="o-admin-groups" value="${esc((oidc.admin_groups || []).join(', '))}" placeholder="admins, llm-admins" /></div>
+          <div class="field"><label>Viewer Groups (comma-separated)</label><input id="o-viewer-groups" value="${esc((oidc.viewer_groups || []).join(', '))}" placeholder="users, llm-viewers" /></div>
+          <div class="row" style="grid-column:1 / -1;">
+            <label><input id="o-enabled" type="checkbox" ${oidc.enabled ? 'checked' : ''} /> Enable OIDC / Authelia login</label>
+            <button class="btn primary sm" type="submit">Save OIDC Settings</button>
+            <button class="btn sm" type="button" data-close-sec>Cancel</button>
+          </div>
+        </form>`,
+      },
+      {
+        key: 'notifications',
+        title: 'Notifications',
+        summary: `<span class="pill">${(snap.notifications?.channels || []).length} channels</span>`,
+        body: () => `
+        <div class="space-between mb">
+          <span class="muted" style="font-size:12px;">Discord, ntfy, Gotify, Apprise, and Matrix alert channels.</span>
+          <button class="btn primary sm" type="button" id="nt-add-btn">+ Add Notification</button>
+        </div>
+        ${this.editingNotif ? `
+        <form id="notif-ch-form" class="mb" style="padding:12px;border:1px solid var(--accent);border-radius:6px;">
+          <div class="space-between mb"><strong>${this.editingNotif.id ? `Edit Notification: ${esc(this.editingNotif.name)}` : 'Add Notification'}</strong><button class="btn sm" type="button" id="nc-cancel">Cancel</button></div>
+          <div class="grid-2">
+            <div class="field"><label>Name</label><input id="nc-name" value="${esc(this.editingNotif.name || '')}" placeholder="e.g. Homelab Discord" required /></div>
+            <div class="field"><label>Server / Provider</label>
+              <select id="nc-provider">
+                ${['discord', 'ntfy', 'gotify', 'apprise', 'matrix'].map((p) => `<option value="${p}" ${(this.editingNotif.provider || 'discord') === p ? 'selected' : ''}>${p}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field"><label>URL / Homeserver / Webhook</label><input id="nc-url" value="${esc(this.editingNotif.url || '')}" placeholder="https://..." required /></div>
+            <div class="field"><label>Token / Access Token (optional)</label><input id="nc-token" type="password" value="${esc(this.editingNotif.token || '')}" placeholder="Bearer / App / Matrix token" /></div>
+            <div class="field"><label>Room ID (Matrix only)</label><input id="nc-room" value="${esc(this.editingNotif.room_id || '')}" placeholder="!roomid:matrix.org" /></div>
+            <div class="field"><label>Targets (Apprise only, optional)</label><input id="nc-targets" value="${esc(this.editingNotif.targets || '')}" placeholder="tgram://..., slack://..." /></div>
+            <div class="field"><label>GPU Temp Alert (°C, 0 = off)</label><input id="nc-temp" type="number" min="0" value="${this.editingNotif.on_gpu_temp_c || 0}" /></div>
+          </div>
+          <div class="row mt" style="gap:14px;">
+            <label><input id="nc-enabled" type="checkbox" ${this.editingNotif.enabled !== false ? 'checked' : ''} /> Enabled</label>
+            <label><input id="nc-cb" type="checkbox" ${this.editingNotif.on_circuit_open ? 'checked' : ''} /> Circuit Open</label>
+            <label><input id="nc-vram" type="checkbox" ${this.editingNotif.on_vram_block ? 'checked' : ''} /> VRAM Block</label>
+            <label><input id="nc-ep-down" type="checkbox" ${this.editingNotif.on_endpoint_down ? 'checked' : ''} /> Endpoint Down</label>
+            <label><input id="nc-ep-up" type="checkbox" ${this.editingNotif.on_endpoint_up ? 'checked' : ''} /> Endpoint Up</label>
+            <button class="btn primary sm" type="submit">Save Notification</button>
+          </div>
+        </form>` : ''}
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Provider</th><th>Notify On</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>${(snap.notifications?.channels || []).map((ch: any) => {
+            const evs: string[] = [];
+            if (ch.on_endpoint_down) evs.push('down');
+            if (ch.on_endpoint_up) evs.push('up');
+            if (ch.on_circuit_open) evs.push('circuit');
+            if (ch.on_vram_block) evs.push('vram');
+            if (ch.on_gpu_temp_c > 0) evs.push(`${ch.on_gpu_temp_c}°C`);
+            return `<tr>
+              <td><strong>${esc(ch.name)}</strong><div class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;">${esc(ch.url)}</div></td>
+              <td><span class="pill">${esc(ch.provider)}</span></td>
+              <td>${evs.length ? esc(evs.join(', ')) : '<span class="muted">none</span>'}</td>
+              <td><span class="pill ${ch.enabled !== false ? 'ok' : ''}">${ch.enabled !== false ? 'enabled' : 'disabled'}</span></td>
+              <td><div class="row">
+                <button class="btn sm" type="button" data-edit-notif="${esc(ch.id)}">Edit</button>
+                <button class="btn sm" type="button" data-test-notif="${esc(ch.id)}">Test</button>
+                <button class="btn sm danger" type="button" data-del-notif="${esc(ch.id)}">Delete</button>
+              </div></td>
+            </tr>`;
+          }).join('') || `<tr><td colspan="5" class="muted">No notifications configured yet. Click <strong>+ Add Notification</strong> to add Discord, ntfy, Gotify, Apprise, or Matrix.</td></tr>`}</tbody>
+        </table></div>`,
+      },
+      {
+        key: 'config',
+        title: 'Configuration',
+        summary: `Snapshot v${snap.version} · Raw JSON editor`,
+        body: () => `
+        <div class="space-between mb">
+          <strong>Configuration Snapshot (v${snap.version})</strong>
+          <div class="row">
+            <button class="btn sm" id="cancel-cfg-btn">Cancel</button>
+            <button class="btn primary sm" id="save-cfg-btn">Validate & Save Snapshot</button>
+          </div>
+        </div>
+        <textarea id="cfg-json" class="code-box" style="width:100%;min-height:340px;">${esc(this.configDraft)}</textarea>`,
+      },
+    ];
+
+    return `
+      <div class="card mb">
+        <div class="space-between">
+          <div><strong>routeLLM v${esc(this.appVersion)}</strong><div class="muted">Online consistent backup using SQLite VACUUM INTO (includes WAL state).</div></div>
+          <div class="row">
+            <button class="btn sm" id="backup-btn">Create Online Backup</button>
+            <a class="btn sm" href="/api/v1/config/export" target="_blank">Export Config JSON</a>
+          </div>
+        </div>
+      </div>
+      <div class="card mb">
+        <div class="card-title"><span>System & Overview Refresh Rate</span><span class="pill">${snap.power?.refresh_interval_sec || this.refreshSec}s</span></div>
+        <form id="refresh-form" class="row">
+          <label class="muted">Auto-refresh interval (seconds, 1–300): <input id="set-refresh" type="number" min="1" max="300" value="${snap.power?.refresh_interval_sec || this.refreshSec}" style="width:90px;" /></label>
+          <button class="btn primary sm" type="submit">Save Refresh Rate</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="table-wrap"><table>
+          <thead><tr><th>Setting</th><th>Summary</th><th style="width:100px;">Action</th></tr></thead>
+          <tbody>
+            ${sections.map((secItem) => {
+              const isOpen = secOpen(secItem.key);
+              return `<tr>
+                <td><strong>${esc(secItem.title)}</strong></td>
+                <td class="muted">${secItem.summary}</td>
+                <td><button class="btn sm ${isOpen ? 'primary' : ''}" type="button" data-toggle-sec="${secItem.key}">${isOpen ? 'Close' : 'Edit'}</button></td>
+              </tr>${isOpen ? `<tr class="inline-edit-row"><td colspan="3" style="padding:14px;">${secItem.body()}</td></tr>` : ''}`;
+            }).join('')}
+          </tbody>
+        </table></div>
+      </div>`;
+  }
+
+  private async viewCustomSection(id: string): Promise<string> {
+    const cs = this.customSections.find((x) => x.id === id);
+    if (!cs) return `<div class="toast err">Custom section not found.</div>`;
+    const widgets = cs.widgets || [];
+    const blocks: string[] = [];
+    let ovCache: any = null;
+    let sysCache: any = null;
+    let stCache: any = null;
+    let reqCache: any = null;
+    const getOv = async () => ovCache || (ovCache = await api(`/api/v1/overview?limit=${this.recentLimit}`));
+    const getSys = async () => sysCache || (sysCache = await api(`/api/v1/system?range=${encodeURIComponent(this.sysRange)}`));
+    const getSt = async () => stCache || (stCache = await api(`/api/v1/stats?range=${encodeURIComponent(this.statsRange)}`));
+    const getReqs = async () => reqCache || (reqCache = await api('/api/v1/requests?limit=10'));
+    const barMini = (title: string, rows: any[], color = 'var(--green)') => {
+      const max = Math.max(...rows.map((r: any) => r.total_tokens || ((r.input_tokens || 0) + (r.output_tokens || 0)) || 0), 1);
+      return `<div class="card"><div class="card-title"><span>${esc(title)}</span></div>${rows.length ? rows.map((r: any) => {
+        const tot = r.total_tokens || ((r.input_tokens || 0) + (r.output_tokens || 0)) || 0;
+        return `<div class="bar-row"><span class="muted">${esc(r.key)} (${r.requests || 0})</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round((tot / max) * 100)}%;background:${color}"></div></div><span class="bar-val">${fmtTok(tot)}</span></div>`;
+      }).join('') : `<div class="muted">No data</div>`}</div>`;
+    };
+    for (const w of widgets) {
+      if (w === 'overview:slots') {
+        const ov = await getOv();
+        blocks.push(`<div class="card"><div class="card-title"><span>Backend Slots</span></div>${(ov.groups || []).map((g: any) => `<div class="space-between" style="margin:4px 0;"><strong>${esc(g.name)}</strong><span class="pill">${g.active}/${g.capacity} active · q=${g.queued}</span></div>`).join('')}</div>`);
+      } else if (w === 'overview:gpus') {
+        const ov = await getOv();
+        const gpus: any[] = ov.system?.gpus || [];
+        for (const g of gpus) {
+          const vPct = g.mem_total_mib ? Math.round((g.mem_used_mib / g.mem_total_mib) * 100) : 0;
+          blocks.push(`<div class="card"><div class="space-between"><strong>${esc(g.name)}</strong><span class="pill">${g.temp_c}°C · ${Math.round(g.power_w || 0)}W</span></div><div class="hero-sub mt">Load ${g.util_pct}% · VRAM ${(g.mem_used_mib/1024).toFixed(1)}/${(g.mem_total_mib/1024).toFixed(1)} GiB</div><div class="slot-bar"><div class="slot-fill" style="width:${vPct}%;background:var(--purple)"></div></div></div>`);
+        }
+      } else if (w === 'overview:throughput') {
+        const ov = await getOv();
+        const rec: any[] = ov.recent_requests || [];
+        const dec = rec.map((r) => r.decode_tps || 0).reverse();
+        const pre = rec.map((r) => r.prefill_tps || 0).reverse();
+        blocks.push(`<div class="card"><div class="card-title"><span>Decode Throughput</span></div>${sparklineSVG(dec, 'var(--accent)', 56, rec.map((r) => fmtTime(r.started_at)).reverse())}</div>`);
+        blocks.push(`<div class="card"><div class="card-title"><span>Prefill Throughput</span></div>${sparklineSVG(pre, 'var(--green)', 56, rec.map((r) => fmtTime(r.started_at)).reverse())}</div>`);
+      } else if (w === 'system:host') {
+        const sys = await getSys();
+        const h = sys.current?.system || {};
+        blocks.push(`<div class="card"><div class="card-title"><span>Host CPU & Memory</span><span class="pill">${h.cpu_cores || '—'} cores</span></div><div class="hero-value">${(h.cpu_pct || 0).toFixed(1)}<span class="hero-unit">% CPU</span></div><div class="hero-sub">RAM ${h.mem_used_mib ? (h.mem_used_mib/1024).toFixed(1) : '—'} / ${h.mem_total_mib ? (h.mem_total_mib/1024).toFixed(1) : '—'} GiB</div></div>`);
+      } else if (w === 'system:cpu') {
+        const sys = await getSys();
+        const h = sys.current?.system || {};
+        const pts = (sys.history || []).map((s: any) => s.cpu_pct || 0);
+        const lbls = (sys.history || []).map((s: any) => fmtTime(s.ts));
+        blocks.push(`<div class="card"><div class="card-title"><span>Host CPU</span><span class="pill">${h.cpu_cores || '—'} cores</span></div><div class="hero-value">${(h.cpu_pct || 0).toFixed(1)}<span class="hero-unit">%</span></div>${sparklineSVG(pts, 'var(--green)', 56, lbls)}</div>`);
+      } else if (w === 'system:mem') {
+        const sys = await getSys();
+        const h = sys.current?.system || {};
+        const pts = (sys.history || []).map((s: any) => s.mem_used_mib ? s.mem_used_mib / 1024 : 0);
+        const lbls = (sys.history || []).map((s: any) => fmtTime(s.ts));
+        blocks.push(`<div class="card"><div class="card-title"><span>System Memory</span><span class="pill">${h.mem_total_mib ? (h.mem_total_mib/1024).toFixed(1) : '—'} GiB</span></div><div class="hero-value">${h.mem_used_mib ? (h.mem_used_mib/1024).toFixed(1) : '—'}<span class="hero-unit">GiB</span></div>${sparklineSVG(pts, 'var(--purple)', 56, lbls)}</div>`);
+      } else if (w === 'system:total_power') {
+        const sys = await getSys();
+        const ps = sys.power_summary || {};
+        const pts = (sys.history || []).map((s: any) => s.total_power_w || 0);
+        const lbls = (sys.history || []).map((s: any) => fmtTime(s.ts));
+        blocks.push(`<div class="card"><div class="card-title"><span>Total GPU Power</span><span class="pill">${esc(ps.current_tier || '')}</span></div><div class="hero-value">${(sys.current?.total_power_w || 0).toFixed(1)}<span class="hero-unit">W</span></div>${sparklineSVG(pts, 'var(--accent)', 56, lbls)}</div>`);
+      } else if (w === 'system:power') {
+        const sys = await getSys();
+        const ps = sys.power_summary || {};
+        blocks.push(`<div class="card"><div class="card-title"><span>Electricity Cost</span><span class="pill">${esc(ps.current_tier || '')}</span></div><div class="hero-value" style="color:var(--green)">${esc(ps.currency || '$')}${(ps.total_cost || 0).toFixed(2)}</div><div class="hero-sub">${(ps.total_kwh || 0).toFixed(4)} kWh · avg ${(ps.avg_power_w || 0).toFixed(1)} W</div></div>`);
+      } else if (w === 'stats:summary') {
+        const st = await getSt();
+        blocks.push(`<div class="card"><div class="card-title"><span>Tokens & Requests (${esc(this.statsRange)})</span></div><div class="hero-value">${fmtTok((st.input_tokens || 0) + (st.output_tokens || 0))}</div><div class="hero-sub">${st.total_requests || 0} requests · Net $${(st.net_savings || 0).toFixed(2)}</div></div>`);
+      } else if (w === 'stats:tokens') {
+        const st = await getSt();
+        const ts = st.time_series || [];
+        blocks.push(`<div class="card"><div class="card-title"><span>Total Tokens</span><span class="pill">${ts.length} pts</span></div><div class="hero-value">${fmtTok((st.input_tokens || 0) + (st.output_tokens || 0))}</div>${sparklineSVG(ts.map((b: any) => (b.input_tokens || 0) + (b.output_tokens || 0)), 'var(--accent)', 64, ts.map((b: any) => b.bucket))}</div>`);
+      } else if (w === 'stats:requests') {
+        const st = await getSt();
+        const ts = st.time_series || [];
+        blocks.push(`<div class="card"><div class="card-title"><span>Requests</span><span class="pill">${st.total_requests || 0} req</span></div><div class="hero-value">${st.total_requests || 0}</div>${sparklineSVG(ts.map((b: any) => b.requests || 0), 'var(--green)', 64, ts.map((b: any) => b.bucket))}</div>`);
+      } else if (w === 'stats:savings') {
+        const st = await getSt();
+        const cur = st.currency || '$';
+        const sav = Number(st.estimated_cost_usd || 0);
+        const elec = Number(st.electricity_cost_usd || 0);
+        const net = sav - elec;
+        blocks.push(`<div class="card"><div class="card-title"><span>Estimated Cost Savings</span></div><div class="space-between"><span class="muted">API Savings</span><strong class="mono" style="color:var(--green)">${esc(cur)}${sav.toFixed(2)}</strong></div><div class="space-between mt"><span class="muted">Electricity</span><strong class="mono" style="color:var(--yellow)">${esc(cur)}${elec.toFixed(2)}</strong></div><div class="space-between mt" style="border-top:1px solid var(--border);padding-top:6px;"><span>Net Savings</span><strong class="mono">${esc(cur)}${net.toFixed(2)}</strong></div></div>`);
+      } else if (w === 'stats:by_app') {
+        const st = await getSt();
+        blocks.push(barMini('Token Usage per Application', st.by_app || [], 'var(--green)'));
+      } else if (w === 'stats:by_endpoint') {
+        const st = await getSt();
+        blocks.push(barMini('Token Usage per Endpoint', st.by_endpoint || [], 'var(--accent)'));
+      } else if (w === 'stats:by_virtual') {
+        const st = await getSt();
+        blocks.push(barMini('Token Usage per Virtual Model', st.by_virtual_model || [], 'var(--accent)'));
+      } else if (w === 'stats:by_alias') {
+        const st = await getSt();
+        blocks.push(barMini('Token Usage per Real Alias / Model', st.by_alias || [], 'var(--green)'));
+      } else if (w === 'stats:latency') {
+        const st = await getSt();
+        blocks.push(`<div class="card span-3"><div class="card-title"><span>Latency & Throughput Percentiles</span></div><div class="row mono" style="gap:24px;"><span>Duration p50/p95/p99: ${Math.round(st.duration_p50_ms || 0)} / ${Math.round(st.duration_p95_ms || 0)} / ${Math.round(st.duration_p99_ms || 0)} ms</span><span>TTFT p50/p95/p99: ${st.ttft_p50_ms != null ? `${Math.round(st.ttft_p50_ms)} / ${Math.round(st.ttft_p95_ms)} / ${Math.round(st.ttft_p99_ms)} ms` : '—'}</span></div></div>`);
+      } else if (w === 'requests:recent') {
+        const res = await getReqs();
+        blocks.push(`<div class="card span-3"><div class="card-title"><span>Recent Requests</span></div>${this.renderRequestTable(res.items || [], true)}</div>`);
+      }
+    }
+    return `
+      <div class="space-between mb">
+        <strong>${esc(cs.name)}</strong>
+        <div class="row">
+          <button class="btn primary sm" id="open-widget-picker" data-cs-id="${esc(cs.id)}">+ Add / Edit Boxes</button>
+          <button class="btn sm danger" id="delete-custom-sec" data-cs-id="${esc(cs.id)}" data-cs-name="${esc(cs.name)}">Delete Section</button>
+        </div>
+      </div>
+      ${blocks.length ? `<div class="grid-2">${blocks.join('')}</div>` : `<div class="card"><p class="muted">No boxes added yet. Click <strong>+ Add / Edit Boxes</strong> to choose cards from any section.</p></div>`}`;
+  }
+
+  private renderWidgetPickerModal(csId: string): string {
+    const cs = this.customSections.find((x) => x.id === csId);
+    const chosen = new Set(cs?.widgets || []);
+    const groups: Array<[string, Array<[string, string]>]> = [
+      ['Overview', [
+        ['overview:slots', 'Backend Slots (Strata / Basalt / Embed / Rerank / Decision)'],
+        ['overview:gpus', 'Per-GPU Live Cards (Load / Temp / Power / VRAM)'],
+        ['overview:throughput', 'Decode & Prefill Throughput Sparklines'],
+        ['requests:recent', 'Recent Requests Table (10 rows)'],
+      ]],
+      ['System', [
+        ['system:host', 'Host CPU & System Memory (Combined)'],
+        ['system:cpu', 'Host CPU Chart'],
+        ['system:mem', 'System Memory Chart'],
+        ['system:total_power', 'Total GPU Power Chart'],
+        ['system:power', 'Electricity Cost, Per-GPU Breakdown & TOU Tier'],
+      ]],
+      ['Statistics', [
+        ['stats:summary', 'Tokens, Requests & Net Savings Summary'],
+        ['stats:tokens', 'Total Tokens Over Time'],
+        ['stats:requests', 'Requests Over Time'],
+        ['stats:savings', 'Estimated Cost Savings (per-model & electricity)'],
+        ['stats:by_app', 'Token Usage per Application'],
+        ['stats:by_endpoint', 'Token Usage per Endpoint'],
+        ['stats:by_virtual', 'Token Usage per Virtual Model (LLM:*)'],
+        ['stats:by_alias', 'Token Usage per Real Alias / Model'],
+        ['stats:latency', 'Latency & Throughput Percentiles'],
+      ]],
+    ];
+    return `<div class="modal-backdrop" id="wp-backdrop">
+      <div class="modal-box">
+        <div class="space-between mb"><strong>Add Boxes to "${esc(cs?.name || 'Custom')}"</strong><button class="btn sm" id="wp-cancel">Cancel</button></div>
+        <form id="wp-form">
+          <div class="wp-scroll">
+          ${groups.map(([sec, items]) => `
+            <div class="muted" style="font-size:10px;text-transform:uppercase;letter-spacing:0.08em;margin:10px 0 4px 0;">${sec}</div>
+            ${items.map(([id, label]) => `
+              <label class="row" style="padding:7px 9px;border:1px solid var(--border);border-radius:6px;margin-bottom:5px;cursor:pointer;">
+                <input type="checkbox" name="w" value="${id}" ${chosen.has(id) ? 'checked' : ''} />
+                <span>${label}</span>
+              </label>`).join('')}
+          `).join('')}
+          </div>
+          <div class="row mt" style="justify-content:flex-end;">
+            <button class="btn sm" type="button" id="wp-cancel-2">Cancel</button>
+            <button class="btn primary sm" type="submit">Save Boxes</button>
+          </div>
+        </form>
+      </div>
+    </div>`;
+  }
+
+  private applyCardLayout() {
+    const container = this.root.querySelector('#main-container') as HTMLElement | null;
+    if (!container) return;
+    const key = this.tab as string;
+    const cfg = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
+    const cards = Array.from(container.querySelectorAll('.card')) as HTMLElement[];
+    if (!cards.length) return;
+
+    // Assign stable original index AND capture each card's natural width inside a 6-column grid
+    // (grid-3 -> 2/6 = 1/3 width, grid-2 -> 3/6 = 1/2 width, standalone/span-3 -> 6/6 = full row)
+    // so entering Edit Layout preserves the exact layout visually (zero jumping/shrinking).
+    const defaultSpans = new Map<number, number>();
+    cards.forEach((card, idx) => {
+      card.dataset.cardIdx = String(idx);
+      const p = card.parentElement;
+      let nat = 6;
+      if (card.classList.contains('span-3')) nat = 6;
+      else if (card.classList.contains('span-2')) nat = 4;
+      else if (p?.classList.contains('grid-3')) nat = 2;
+      else if (p?.classList.contains('grid-2')) nat = 3;
+      defaultSpans.set(idx, nat);
+    });
+
+    const normalizeSpan = (raw: number | undefined, fallback: number): number => {
+      if (raw == null) return fallback;
+      // Map legacy 1/2/3 span values to 6-column equivalents if loaded from older saved layouts
+      if (raw === 1) return 2;
+      if (raw === 2 || raw === 3 || raw === 4 || raw === 6) return raw;
+      return fallback;
+    };
+
+    const hasCustomOrder = Array.isArray(cfg.order) && cfg.order.length > 0;
+    const hasCustomSpans = Object.keys(cfg.spans || {}).length > 0;
+    if (this.layoutEdit || hasCustomOrder || hasCustomSpans) {
+      const grid = document.createElement('div');
+      grid.className = 'grid-6 mt';
+      grid.id = 'unified-layout-grid';
+      const layoutBar = container.querySelector('.layout-bar');
+      const orderedCards = hasCustomOrder
+        ? cfg.order.map((origIdx) => cards[origIdx]).filter((c): c is HTMLElement => Boolean(c))
+        : [];
+      for (const c of cards) {
+        if (!orderedCards.includes(c)) orderedCards.push(c);
+      }
+      const oldWrappers = new Set<HTMLElement>();
+      for (const c of orderedCards) {
+        if (c.parentElement && c.parentElement !== container) oldWrappers.add(c.parentElement);
+        c.classList.remove('span-1', 'span-2', 'span-3', 'col-span-2', 'col-span-3', 'col-span-4', 'col-span-6');
+        const idx = Number(c.dataset.cardIdx);
+        const effSpan = normalizeSpan(cfg.spans[idx], defaultSpans.get(idx) || 6);
+        c.classList.add(`col-span-${effSpan}`);
+        grid.appendChild(c);
+      }
+      for (const ow of oldWrappers) {
+        if (ow.children.length === 0) ow.remove();
+      }
+      if (layoutBar) container.insertBefore(grid, layoutBar);
+      else container.appendChild(grid);
+    }
+
+    const activeCards = Array.from(container.querySelectorAll('.card')) as HTMLElement[];
+    activeCards.forEach((card) => {
+      const idx = Number(card.dataset.cardIdx);
+      const effSpan = normalizeSpan(cfg.spans[idx], defaultSpans.get(idx) || 6);
+      const isHidden = cfg.hidden.includes(idx) || cfg.min.includes(idx);
+      if (isHidden && !this.layoutEdit) {
+        card.style.display = 'none';
+      } else {
+        card.style.display = '';
+      }
+      if (this.layoutEdit) {
+        card.draggable = true;
+        card.style.opacity = isHidden ? '0.5' : '';
+        const bar = document.createElement('div');
+        bar.className = 'card-handle-bar';
+        bar.innerHTML = `<span class="drag-grip" title="Drag to reorder anywhere">⋮⋮ Drag</span>
+          <div class="row" style="gap:3px;">
+            <button class="btn sm ${effSpan === 2 ? 'primary' : ''}" type="button" data-cspan="${idx}:2" title="1/3 row">1/3</button>
+            <button class="btn sm ${effSpan === 3 ? 'primary' : ''}" type="button" data-cspan="${idx}:3" title="1/2 row">1/2</button>
+            <button class="btn sm ${effSpan === 4 ? 'primary' : ''}" type="button" data-cspan="${idx}:4" title="2/3 row">2/3</button>
+            <button class="btn sm ${effSpan === 6 ? 'primary' : ''}" type="button" data-cspan="${idx}:6" title="Full row">Full</button>
+            <button class="btn sm ${isHidden ? 'primary' : ''}" type="button" data-chide="${idx}">${isHidden ? 'Restore' : 'Hide'}</button>
+          </div>`;
+        card.prepend(bar);
+        card.addEventListener('dragstart', (e) => {
+          this.dragIdx = idx;
+          card.classList.add('dragging');
+          e.dataTransfer?.setData('text/plain', String(idx));
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+        });
+        card.addEventListener('dragend', () => { card.classList.remove('dragging'); this.dragIdx = null; });
+        card.addEventListener('dragover', (e) => { e.preventDefault(); card.classList.add('drag-over'); });
+        card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+        card.addEventListener('drop', (e) => {
+          e.preventDefault();
+          card.classList.remove('drag-over');
+          if (this.dragIdx == null || this.dragIdx === idx) return;
+          const grid = card.parentElement!;
+          const src = grid.querySelector(`.card[data-card-idx="${this.dragIdx}"]`);
+          if (!src) return;
+          const children = Array.from(grid.children);
+          if (children.indexOf(src) < children.indexOf(card)) card.after(src);
+          else card.before(src);
+          const newOrder = Array.from(grid.querySelectorAll('.card')).map((el) => Number((el as HTMLElement).dataset.cardIdx));
+          const c = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
+          c.order = newOrder;
+          this.cardLayouts[key] = c;
+        });
+      }
+    });
+    if (this.layoutEdit) {
+      container.querySelectorAll('button[data-cspan]').forEach((b) => b.addEventListener('click', () => {
+        const [is, ss] = ((b as HTMLElement).dataset.cspan || '').split(':');
+        const c = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
+        c.spans[Number(is)] = Number(ss);
+        this.cardLayouts[key] = c;
+        void this.render();
+      }));
+      container.querySelectorAll('button[data-chide]').forEach((b) => b.addEventListener('click', () => {
+        const i = Number((b as HTMLElement).dataset.chide);
+        const c = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
+        const wasHidden = c.hidden.includes(i) || c.min.includes(i);
+        c.hidden = wasHidden ? c.hidden.filter((x) => x !== i) : [...c.hidden, i];
+        c.min = c.min.filter((x) => x !== i);
+        this.cardLayouts[key] = c;
+        void this.render();
+      }));
+    }
+  }
+
+  private async viewAudit(): Promise<string> {
+    const res = await api('/api/v1/audit?limit=100');
+    const items: any[] = res.items || [];
+    return `
+      <div class="card">
+        <div class="card-title">Audit Log</div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Summary</th></tr></thead>
+          <tbody>${items.map((e) => `<tr>
+            <td>${esc(shortTime(e.created_at))}</td>
+            <td>${esc(e.actor)}</td>
+            <td><span class="pill">${esc(e.action)}</span></td>
+            <td>${esc(e.target_type)}:${esc(e.target_id)}</td>
+            <td>${esc(e.summary)}</td>
+          </tr>`).join('') || '<tr><td colspan="5" class="muted">No audit events yet.</td></tr>'}</tbody>
+        </table></div>
+      </div>`;
+  }
+
+  private bindTabHandlers() {
+    this.root.querySelector('#copy-base-url')?.addEventListener('click', async (e) => {
+      const url = (e.currentTarget as HTMLElement).dataset.url || '';
+      try { await navigator.clipboard.writeText(url); this.notify(`Copied ${url}`); } catch { this.notify(url); }
+      void this.render();
+    });
+    this.root.querySelector('#req-limit-sel')?.addEventListener('change', (e) => {
+      const n = Number((e.target as HTMLSelectElement).value);
+      this.reqLimit = isNaN(n) ? 50 : n;
+      this.reqPage = 0;
+      localStorage.setItem('routellm_req_limit', String(this.reqLimit));
+      void this.render();
+    });
+    this.root.querySelector('#req-prev')?.addEventListener('click', () => {
+      if (this.reqPage > 0) this.reqPage--;
+      void this.render();
+    });
+    this.root.querySelector('#req-next')?.addEventListener('click', () => {
+      this.reqPage++;
+      void this.render();
+    });
+    this.root.querySelector('#st-apply-dates')?.addEventListener('click', () => {
+      this.statsFrom = (this.root.querySelector('#st-from') as HTMLInputElement).value;
+      this.statsTo = (this.root.querySelector('#st-to') as HTMLInputElement).value;
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-edit-app]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.editApp!;
+        if (this.editingApp && this.editingApp.id === id) { this.editingApp = null; void this.render(); return; }
+        const appsRes = await api('/api/v1/apps');
+        this.editingApp = (appsRes.items || []).find((x: any) => x.id === id) || null;
+        void this.render();
+      });
+    });
+    this.root.querySelector('#ea-cancel')?.addEventListener('click', () => { this.editingApp = null; void this.render(); });
+    this.root.querySelector('#edit-app-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!this.editingApp) return;
+      const allowed = csvList((this.root.querySelector('#ea-allowed') as HTMLInputElement).value);
+      const rpm_limit = Math.max(0, Number((this.root.querySelector('#ea-rpm') as HTMLInputElement).value) || 0);
+      const tpm_limit = Math.max(0, Number((this.root.querySelector('#ea-tpm') as HTMLInputElement).value) || 0);
+      const daily_token_limit = Math.max(0, Number((this.root.querySelector('#ea-daily') as HTMLInputElement).value) || 0);
+      const enabled = (this.root.querySelector('#ea-enabled') as HTMLInputElement).checked;
+      try {
+        await api(`/api/v1/apps/${this.editingApp.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ ...this.editingApp, allowed_models: allowed.length ? allowed : ['*'], rpm_limit, tpm_limit, daily_token_limit, enabled }),
+        });
+        this.notify(`Updated app ${this.editingApp.name}.`);
+        this.editingApp = null;
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-copy-cred]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.copyCred!;
+        try {
+          let key = this.revealedKeys[id];
+          if (!key) {
+            const res = await api(`/api/v1/credentials/${id}/reveal`);
+            key = res.api_key;
+          }
+          await navigator.clipboard.writeText(key);
+          this.notify('API key copied to clipboard.');
+        } catch (err: any) { this.notify(err.message, true); }
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('button[data-del-cred]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.delCred!;
+        try {
+          await api(`/api/v1/credentials/${id}`, { method: 'DELETE' });
+          delete this.revealedKeys[id];
+          this.notify('API key permanently deleted.');
+        } catch (err: any) { this.notify(err.message, true); }
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('button[data-toggle-rule]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.toggleRule!;
+        const snap = structuredClone(this.cachedSnap);
+        for (const r of snap.routing_rules || []) {
+          if (r.id === id) r.enabled = !r.enabled;
+        }
+        try { await this.saveSnapshot(snap, `Toggle rule ${id}`); } catch (err: any) { this.notify(err.message, true); }
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('button[data-del-rule]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.delRule!;
+        const snap = structuredClone(this.cachedSnap);
+        snap.routing_rules = (snap.routing_rules || []).filter((r: any) => r.id !== id);
+        try { await this.saveSnapshot(snap, `Delete rule ${id}`); } catch (err: any) { this.notify(err.message, true); }
+        void this.render();
+      });
+    });
+    this.root.querySelector('#toggle-revoked')?.addEventListener('change', (e) => {
+      this.showRevoked = (e.target as HTMLInputElement).checked;
+      void this.render();
+    });
+    this.root.querySelector('#refresh-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const val = Math.max(1, Math.min(300, Number((this.root.querySelector('#set-refresh') as HTMLInputElement).value) || 5));
+      this.refreshSec = val;
+      localStorage.setItem('routellm_refresh_sec', String(val));
+      this.startAutoRefresh();
+      if (this.cachedSnap && this.user?.role === 'admin') {
+        const snap = structuredClone(this.cachedSnap);
+        snap.power = { ...(snap.power || {}), refresh_interval_sec: val };
+        try {
+          await this.saveSnapshot(snap, `Set refresh rate to ${val}s`);
+        } catch (err: any) { this.notify(err.message, true); }
+      }
+      this.notify(`System & Overview refresh rate set to ${val}s.`);
+      void this.render();
+    });
+    this.root.querySelectorAll('tr[data-req-idx]').forEach((tr) => {
+      tr.addEventListener('click', async () => {
+        const idx = Number((tr as HTMLElement).dataset.reqIdx);
+        const q = new URLSearchParams({ limit: '100' });
+        if (this.reqSearch) q.set('q', this.reqSearch);
+        const res = await api(`/api/v1/requests?${q.toString()}`);
+        this.selectedReq = (res.items || [])[idx] || null;
+        void this.render();
+      });
+    });
+    this.root.querySelector('#close-req-detail')?.addEventListener('click', () => {
+      this.selectedReq = null;
+      void this.render();
+    });
+    this.root.querySelector('#recent-limit-sel')?.addEventListener('change', (e) => {
+      const n = Number((e.target as HTMLSelectElement).value) || 20;
+      this.recentLimit = n;
+      localStorage.setItem('routellm_recent_limit', String(n));
+      void this.render();
+    });
+    this.root.querySelector('#toggle-power-settings')?.addEventListener('click', () => {
+      this.showPowerSettings = !this.showPowerSettings;
+      if (this.showPowerSettings) this.touDraft = structuredClone(this.cachedSnap?.power?.tou_rates || []);
+      void this.render();
+    });
+    this.root.querySelector('#close-power-settings')?.addEventListener('click', () => {
+      this.showPowerSettings = false;
+      this.touDraft = null;
+      void this.render();
+    });
+    this.root.querySelector('#add-tou-row')?.addEventListener('click', () => {
+      if (!this.touDraft) this.touDraft = structuredClone(this.cachedSnap?.power?.tou_rates || []);
+      this.touDraft!.push({ name: 'Off-Peak', rate_per_kwh: 0.31, start_hour: 0, end_hour: 15, days: 'all', months: [1,2,3,4,5,10,11,12] });
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-tou-del]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const i = Number((b as HTMLElement).dataset.touDel);
+        if (!this.touDraft) this.touDraft = structuredClone(this.cachedSnap?.power?.tou_rates || []);
+        this.touDraft!.splice(i, 1);
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('button[data-tou-month]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const [is, ms] = ((b as HTMLElement).dataset.touMonth || '').split(':');
+        const i = Number(is);
+        const mn = Number(ms);
+        if (!this.touDraft) this.touDraft = structuredClone(this.cachedSnap?.power?.tou_rates || []);
+        const row = this.touDraft![i];
+        row.months = Array.isArray(row.months) ? row.months : [];
+        if (row.months.includes(mn)) row.months = row.months.filter((x: number) => x !== mn);
+        else row.months.push(mn);
+        row.months.sort((a: number, c: number) => a - c);
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('[data-tou-idx]').forEach((inp) => {
+      inp.addEventListener('change', (e) => {
+        const el = e.target as HTMLInputElement;
+        const i = Number(el.dataset.touIdx);
+        const k = el.dataset.touK!;
+        if (!this.touDraft) this.touDraft = structuredClone(this.cachedSnap?.power?.tou_rates || []);
+        this.touDraft![i][k] = k === 'name' ? el.value : Number(el.value);
+        const ta = this.root.querySelector('#pw-tou-json') as HTMLTextAreaElement | null;
+        if (ta) ta.value = JSON.stringify(this.touDraft, null, 2);
+      });
+    });
+    this.root.querySelector('#layout-edit-btn')?.addEventListener('click', () => {
+      this.layoutBackup = JSON.stringify({ layouts: this.cardLayouts, tabs: this.tabOrder, sections: this.customSections });
+      this.layoutEdit = true;
+      this.notify('Layout Edit Mode active: drag cards by ⋮⋮, resize with 1/2/Full, or move the active tab with < >.');
+      void this.render();
+    });
+    this.root.querySelector('#layout-cancel-btn')?.addEventListener('click', () => {
+      if (this.layoutBackup) {
+        const prev = JSON.parse(this.layoutBackup);
+        this.cardLayouts = prev.layouts || {};
+        this.tabOrder = prev.tabs || [];
+        this.customSections = prev.sections || [];
+      }
+      this.layoutEdit = false;
+      this.notify('Layout changes canceled and reverted.');
+      void this.render();
+    });
+    this.root.querySelector('#layout-done-btn')?.addEventListener('click', () => {
+      const grid = this.root.querySelector('#unified-layout-grid');
+      if (grid) {
+        const key = this.tab as string;
+        const c = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
+        c.order = Array.from(grid.querySelectorAll(':scope > .card')).map((el) => Number((el as HTMLElement).dataset.cardIdx));
+        this.cardLayouts[key] = c;
+      }
+      localStorage.setItem('routellm_card_layouts', JSON.stringify(this.cardLayouts));
+      localStorage.setItem('routellm_tab_order', JSON.stringify(this.tabOrder));
+      localStorage.setItem('routellm_custom_sections', JSON.stringify(this.customSections));
+      this.layoutEdit = false;
+      this.notify('Layout saved.');
+      void this.render();
+    });
+    this.root.querySelector('#layout-reset-btn')?.addEventListener('click', () => {
+      const key = this.tab as string;
+      delete this.cardLayouts[key];
+      localStorage.setItem('routellm_card_layouts', JSON.stringify(this.cardLayouts));
+      this.layoutEdit = false;
+      this.notify(`Reset layout for "${key}" section only.`);
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-move-tab]').forEach((b) => b.addEventListener('click', () => {
+      const [id, dirStr] = ((b as HTMLElement).dataset.moveTab || '').split(':');
+      const dir = Number(dirStr);
+      const navBtns = Array.from(this.root.querySelectorAll('.nav button[data-tab]')) as HTMLElement[];
+      const curOrder = navBtns.map((el) => el.dataset.tab!);
+      const idx = curOrder.indexOf(id);
+      const target = idx + dir;
+      if (idx >= 0 && target >= 0 && target < curOrder.length) {
+        [curOrder[idx], curOrder[target]] = [curOrder[target], curOrder[idx]];
+        this.tabOrder = curOrder;
+        localStorage.setItem('routellm_tab_order', JSON.stringify(this.tabOrder));
+        void this.render();
+      }
+    }));
+    this.root.querySelector('#add-custom-sec-btn')?.addEventListener('click', () => {
+      const name = prompt('New custom section name (e.g. GPU Ops):');
+      if (!name || !name.trim()) return;
+      const id = 'sec_' + Math.random().toString(36).slice(2, 7);
+      this.customSections.push({ id, name: name.trim(), widgets: [] });
+      localStorage.setItem('routellm_custom_sections', JSON.stringify(this.customSections));
+      this.tab = ('cs:' + id) as Tab;
+      this.showWidgetPicker = id;
+      void this.render();
+    });
+    this.root.querySelector('#open-widget-picker')?.addEventListener('click', (e) => {
+      this.showWidgetPicker = (e.currentTarget as HTMLElement).dataset.csId || null;
+      void this.render();
+    });
+    this.root.querySelector('#delete-custom-sec')?.addEventListener('click', (e) => {
+      const id = (e.currentTarget as HTMLElement).dataset.csId!;
+      const name = (e.currentTarget as HTMLElement).dataset.csName || id;
+      if (!confirm(`Delete custom section "${name}"?`)) return;
+      this.customSections = this.customSections.filter((x) => x.id !== id);
+      localStorage.setItem('routellm_custom_sections', JSON.stringify(this.customSections));
+      this.tab = 'overview';
+      this.notify(`Deleted custom section "${name}".`);
+      void this.render();
+    });
+    const closeWP = () => { this.showWidgetPicker = null; void this.render(); };
+    this.root.querySelector('#wp-cancel')?.addEventListener('click', closeWP);
+    this.root.querySelector('#wp-cancel-2')?.addEventListener('click', closeWP);
+    this.root.querySelector('#wp-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const checked = Array.from(this.root.querySelectorAll('#wp-form input[name="w"]:checked')).map((el) => (el as HTMLInputElement).value);
+      const cs = this.customSections.find((x) => x.id === this.showWidgetPicker);
+      if (cs) cs.widgets = checked;
+      localStorage.setItem('routellm_custom_sections', JSON.stringify(this.customSections));
+      this.showWidgetPicker = null;
+      this.notify('Updated custom section boxes.');
+      void this.render();
+    });
+    this.root.querySelector('#cancel-power-settings')?.addEventListener('click', () => {
+      this.showPowerSettings = false;
+      this.touDraft = null;
+      void this.render();
+    });
+    this.root.querySelector('#cancel-cfg-btn')?.addEventListener('click', () => {
+      this.configDraft = '';
+      this.notify('Reverted unsaved config JSON edits.');
+      void this.render();
+    });
+    this.root.querySelector('#sys-apply-dates')?.addEventListener('click', () => {
+      this.sysFrom = (this.root.querySelector('#sys-from') as HTMLInputElement).value;
+      this.sysTo = (this.root.querySelector('#sys-to') as HTMLInputElement).value;
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-sysrange]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.sysRange = (b as HTMLElement).dataset.sysrange || '24h';
+        localStorage.setItem('routellm_sys_range', this.sysRange);
+        this.sysFrom = '';
+        this.sysTo = '';
+        void this.render();
+      });
+    });
+    this.root.querySelector('#col-picker-btn')?.addEventListener('click', () => {
+      this.showColPicker = !this.showColPicker;
+      void this.render();
+    });
+    this.root.querySelectorAll('input[data-col-toggle]').forEach((inp) => {
+      inp.addEventListener('change', (e) => {
+        const col = (e.target as HTMLElement).dataset.colToggle!;
+        this.hiddenCols[col] = !(e.target as HTMLInputElement).checked;
+        localStorage.setItem('routellm_hidden_cols', JSON.stringify(this.hiddenCols));
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('button[data-del-app]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.delApp!;
+        const name = (b as HTMLElement).dataset.delAppName || id;
+        if (!confirm(`Delete app "${name}" and ALL its API keys? This cannot be undone.`)) return;
+        try {
+          await api(`/api/v1/apps/${id}`, { method: 'DELETE' });
+          this.notify(`Deleted app ${name}.`);
+        } catch (err: any) { this.notify(err.message, true); }
+        void this.render();
+      });
+    });
+    this.root.querySelector('#new-rule-btn')?.addEventListener('click', () => {
+      this.editingRule = { _existing: false, _triggers: [], _conds: [], _actions: [], id: 'rule-' + Math.random().toString(36).slice(2, 7), name: '', priority: 10, enabled: true };
+      this.rulePicker = null;
+      void this.render();
+    });
+    this.root.querySelector('#rl-cancel')?.addEventListener('click', () => { this.editingRule = null; this.rulePicker = null; void this.render(); });
+    this.root.querySelectorAll('button[data-edit-rule]').forEach((b) => b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.editRule!;
+      if (this.editingRule && this.editingRule._existing && this.editingRule.id === id) { this.editingRule = null; this.rulePicker = null; void this.render(); return; }
+      const found = (this.cachedSnap?.routing_rules || []).find((x: any) => x.id === id);
+      if (found) {
+        const conds: any[] = [];
+        if (found.match_app) conds.push({ type: 'app', value: found.match_app });
+        if (found.match_model) conds.push({ type: 'model', value: found.match_model });
+        if (found.time_from && found.time_to) conds.push({ type: 'time', from: found.time_from, to: found.time_to });
+        if (found.days) conds.push({ type: 'days', value: found.days });
+        if (found.min_bytes > 0) conds.push({ type: 'bytes', value: found.min_bytes });
+        const acts: any[] = [];
+        if (found.action === 'route_alias') acts.push({ type: 'route_alias', value: found.target_alias || '' });
+        else if (found.action === 'route_group') acts.push({ type: 'route_group', value: found.target_group || '' });
+        else if (found.action) acts.push({ type: found.action, value: '' });
+        this.editingRule = { ...structuredClone(found), _existing: true, _triggers: [], _conds: conds, _actions: acts };
+        this.rulePicker = null;
+      }
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-rp-open]').forEach((b) => b.addEventListener('click', () => {
+      this.rulePicker = (b as HTMLElement).dataset.rpOpen as 'trigger' | 'condition' | 'action';
+      void this.render();
+    }));
+    this.root.querySelector('#rp-cancel')?.addEventListener('click', () => { this.rulePicker = null; void this.render(); });
+    this.root.querySelectorAll('button[data-rp-pick]').forEach((b) => b.addEventListener('click', () => {
+      const [kind, type] = ((b as HTMLElement).dataset.rpPick || '').split(':');
+      if (this.editingRule) {
+        const blk: any = { type };
+        if (type === 'time') { blk.from = '17:00'; blk.to = '21:00'; }
+        else if (type === 'days') blk.value = 'weekdays';
+        else if (type === 'bytes') blk.value = 65536;
+        else blk.value = '';
+        if (kind === 'trigger') (this.editingRule._triggers ||= []).push(blk);
+        else if (kind === 'condition') (this.editingRule._conds ||= []).push(blk);
+        else (this.editingRule._actions ||= []).push(blk);
+      }
+      this.rulePicker = null;
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-rb-del]').forEach((b) => b.addEventListener('click', () => {
+      const [kind, idxS] = ((b as HTMLElement).dataset.rbDel || '').split(':');
+      const idx = Number(idxS);
+      if (this.editingRule) {
+        const arr = kind === 'trigger' ? this.editingRule._triggers : kind === 'cond' ? this.editingRule._conds : this.editingRule._actions;
+        if (Array.isArray(arr)) arr.splice(idx, 1);
+      }
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-rb-daypreset]').forEach((b) => b.addEventListener('click', () => {
+      const [kind, idxS, preset] = ((b as HTMLElement).dataset.rbDaypreset || '').split(':');
+      const arr = kind === 'trigger' ? this.editingRule?._triggers : kind === 'cond' ? this.editingRule?._conds : this.editingRule?._actions;
+      if (Array.isArray(arr) && arr[Number(idxS)]) arr[Number(idxS)].value = preset;
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-rb-day]').forEach((b) => b.addEventListener('click', () => {
+      const [kind, idxS, day] = ((b as HTMLElement).dataset.rbDay || '').split(':');
+      const arr = kind === 'trigger' ? this.editingRule?._triggers : kind === 'cond' ? this.editingRule?._conds : this.editingRule?._actions;
+      if (Array.isArray(arr) && arr[Number(idxS)]) {
+        const cur = String(arr[Number(idxS)].value || '');
+        const base = cur === 'weekdays' ? ['mon','tue','wed','thu','fri'] : cur === 'weekends' ? ['sat','sun'] : cur.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+        const set = new Set(base);
+        if (set.has(day)) set.delete(day); else set.add(day);
+        arr[Number(idxS)].value = Array.from(set).join(',');
+      }
+      void this.render();
+    }));
+    this.root.querySelectorAll('[data-rb-kind]').forEach((el) => el.addEventListener('change', () => {
+      const d = (el as HTMLElement).dataset;
+      const arr = d.rbKind === 'trigger' ? this.editingRule?._triggers : d.rbKind === 'cond' ? this.editingRule?._conds : this.editingRule?._actions;
+      if (Array.isArray(arr) && arr[Number(d.rbIdx)]) {
+        const val = (el as HTMLInputElement).value;
+        arr[Number(d.rbIdx)][d.rbKey!] = (el as HTMLInputElement).type === 'number' ? Number(val) || 0 : val;
+      }
+    }));
+    this.root.querySelectorAll('button[data-move-rule]').forEach((b) => b.addEventListener('click', async () => {
+      const [id, dirStr] = ((b as HTMLElement).dataset.moveRule || '').split(':');
+      const dir = Number(dirStr);
+      const snap = structuredClone(this.cachedSnap);
+      const list: any[] = [...(snap.routing_rules || [])].sort((a: any, c: any) => (a.priority ?? 50) - (c.priority ?? 50));
+      const idx = list.findIndex((x) => x.id === id);
+      const target = idx + dir;
+      if (idx >= 0 && target >= 0 && target < list.length) {
+        [list[idx], list[target]] = [list[target], list[idx]];
+        list.forEach((r, i) => { r.priority = (i + 1) * 10; });
+        snap.routing_rules = list;
+        try { await this.saveSnapshot(snap, `Reorder rule ${id}`); } catch (err: any) { this.notify(err.message, true); }
+        void this.render();
+      }
+    }));
+    this.root.querySelector('#rule-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      const r = this.editingRule || {};
+      const item: any = {
+        id: (this.root.querySelector('#rl-id') as HTMLInputElement).value.trim(),
+        name: (this.root.querySelector('#rl-name') as HTMLInputElement).value.trim(),
+        priority: Number((this.root.querySelector('#rl-prio') as HTMLInputElement).value) || 10,
+        enabled: (this.root.querySelector('#rl-en') as HTMLInputElement).checked,
+        match_app: '',
+        match_model: '',
+        days: '',
+        time_from: '',
+        time_to: '',
+        min_bytes: 0,
+        action: 'prefer_primary',
+        target_alias: '',
+        target_group: '',
+      };
+      for (const b of [...(r._triggers || []), ...(r._conds || [])]) {
+        if (b.type === 'app' && b.value) item.match_app = b.value;
+        if (b.type === 'model' && b.value) item.match_model = b.value;
+        if (b.type === 'time') { item.time_from = b.from || ''; item.time_to = b.to || ''; }
+        if (b.type === 'days' && b.value) item.days = b.value;
+        if (b.type === 'bytes' && b.value) item.min_bytes = Number(b.value) || 0;
+      }
+      const firstAct = (r._actions || [])[0];
+      if (firstAct) {
+        item.action = firstAct.type;
+        if (firstAct.type === 'route_alias') item.target_alias = firstAct.value || '';
+        if (firstAct.type === 'route_group') item.target_group = firstAct.value || '';
+      }
+      snap.routing_rules = snap.routing_rules || [];
+      const idx = snap.routing_rules.findIndex((x: any) => x.id === item.id);
+      if (idx >= 0) snap.routing_rules[idx] = { ...snap.routing_rules[idx], ...item };
+      else snap.routing_rules.push(item);
+      try {
+        await this.saveSnapshot(snap, `Save rule ${item.id}`);
+        this.editingRule = null;
+        this.rulePicker = null;
+        this.notify(`Saved routing rule ${item.name}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#new-group-btn')?.addEventListener('click', () => {
+      this.editingGroup = { _isNew: true, id: '', name: '', capacity: 1, max_queue_global: 32, max_queue_per_app: 16, queue_policy: 'fifo', circuit_fail_threshold: 3, circuit_cooldown_sec: 20 };
+      void this.render();
+    });
+    this.root.querySelector('#g-cancel')?.addEventListener('click', () => { this.editingGroup = null; void this.render(); });
+    this.root.querySelectorAll('button[data-edit-group]').forEach((b) => b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.editGroup!;
+      if (this.editingGroup && this.editingGroup.id === id) { this.editingGroup = null; this.origEditID = ''; void this.render(); return; }
+      this.origEditID = id;
+      this.editingGroup = structuredClone((this.cachedSnap?.groups || []).find((x: any) => x.id === id));
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-group]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.delGroup!;
+      const snap = structuredClone(this.cachedSnap);
+      snap.groups = (snap.groups || []).filter((x: any) => x.id !== id);
+      try { await this.saveSnapshot(snap, `Delete group ${id}`); this.notify(`Deleted group ${id}.`); } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelector('#group-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      const item: any = {
+        id: (this.root.querySelector('#g-id') as HTMLInputElement).value.trim(),
+        name: (this.root.querySelector('#g-name') as HTMLInputElement).value.trim(),
+        capacity: Number((this.root.querySelector('#g-cap') as HTMLInputElement).value) || 1,
+        max_queue_global: Number((this.root.querySelector('#g-qglob') as HTMLInputElement).value) || 32,
+        max_queue_per_app: Number((this.root.querySelector('#g-qapp') as HTMLInputElement).value) || 16,
+        queue_policy: (this.root.querySelector('#g-pol') as HTMLSelectElement).value,
+        circuit_fail_threshold: Number((this.root.querySelector('#g-cf') as HTMLInputElement).value) || 3,
+        circuit_cooldown_sec: Number((this.root.querySelector('#g-cc') as HTMLInputElement).value) || 20,
+      };
+      snap.groups = snap.groups || [];
+      const idx = snap.groups.findIndex((x: any) => x.id === (this.origEditID || item.id));
+      let rename: any = undefined;
+      if (idx >= 0) {
+        if (this.origEditID && this.origEditID !== item.id) {
+          rename = { kind: 'group', old_key: this.origEditID, new_key: item.id };
+        }
+        snap.groups[idx] = { ...snap.groups[idx], ...item };
+      } else {
+        snap.groups.push(item);
+      }
+      try { await this.saveSnapshot(snap, `Save group ${item.id}`, rename); this.editingGroup = null; this.origEditID = ''; this.notify(`Saved group ${item.id}.`); } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#server-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      snap.server = {
+        ...(snap.server || {}),
+        max_body_bytes: (Number((this.root.querySelector('#sv-maxbody') as HTMLInputElement).value) || 32) * 1048576,
+        max_sse_event_bytes: (Number((this.root.querySelector('#sv-maxsse') as HTMLInputElement).value) || 4) * 1048576,
+        queue_timeout_sec: Number((this.root.querySelector('#sv-qt') as HTMLInputElement).value) || 840,
+        connect_timeout_sec: Number((this.root.querySelector('#sv-ct') as HTMLInputElement).value) || 15,
+        header_timeout_sec: Number((this.root.querySelector('#sv-ht') as HTMLInputElement).value) || 120,
+        stream_idle_timeout_sec: Number((this.root.querySelector('#sv-sit') as HTMLInputElement).value) || 120,
+        total_timeout_sec: Number((this.root.querySelector('#sv-tt') as HTMLInputElement).value) || 900,
+        heartbeat_interval_sec: Number((this.root.querySelector('#sv-hb') as HTMLInputElement).value) || 15,
+        shutdown_grace_sec: Number((this.root.querySelector('#sv-sg') as HTMLInputElement).value) || 30,
+        metrics_require_auth: (this.root.querySelector('#sv-mauth') as HTMLInputElement).checked,
+        allow_unauthed_health: (this.root.querySelector('#sv-ahealth') as HTMLInputElement).checked,
+        fail_closed_accounting: (this.root.querySelector('#sv-fclosed') as HTMLInputElement).checked,
+      };
+      try { await this.saveSnapshot(snap, 'Update server settings'); this.notify('Server settings saved.'); } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#sec-sto-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      snap.security = {
+        ...(snap.security || {}),
+        session_ttl_hours: Number((this.root.querySelector('#ss-ttl') as HTMLInputElement).value) || 24,
+        trusted_proxy_cidrs: csvList((this.root.querySelector('#ss-cidrs') as HTMLInputElement).value),
+        cookie_secure: (this.root.querySelector('#ss-csec') as HTMLInputElement).checked,
+        trusted_header_sso: (this.root.querySelector('#ss-th') as HTMLInputElement).checked,
+      };
+      snap.storage = {
+        ...(snap.storage || {}),
+        retention_days: Number((this.root.querySelector('#st-ret') as HTMLInputElement).value) || 90,
+        max_requests: Number((this.root.querySelector('#st-maxr') as HTMLInputElement).value) || 500000,
+        checkpoint_interval_sec: Number((this.root.querySelector('#st-cp') as HTMLInputElement).value) || 60,
+        backup_dir: (this.root.querySelector('#st-bdir') as HTMLInputElement).value.trim() || '/data/backups',
+      };
+      try { await this.saveSnapshot(snap, 'Update security & storage settings'); this.notify('Security & storage settings saved.'); } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#power-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!this.cachedSnap) return;
+      let touRates: any[] = [];
+      try {
+        touRates = JSON.parse((this.root.querySelector('#pw-tou-json') as HTMLTextAreaElement).value || '[]');
+        if (!Array.isArray(touRates)) throw new Error('TOU rates must be a JSON array');
+      } catch (err: any) {
+        this.notify(`Invalid TOU JSON: ${err.message}`, true);
+        void this.render();
+        return;
+      }
+      const gpuBoxes = Array.from(this.root.querySelectorAll('input[data-pw-gpu]')) as HTMLInputElement[];
+      const checkedGPUs = gpuBoxes.filter((cb) => cb.checked).map((cb) => cb.dataset.pwGpu!);
+      const includedGPUs = (gpuBoxes.length > 0 && checkedGPUs.length < gpuBoxes.length) ? checkedGPUs : [];
+      const snap = structuredClone(this.cachedSnap);
+      snap.power = {
+        ...(snap.power || {}),
+        currency: (this.root.querySelector('#pw-cur') as HTMLInputElement).value.trim() || '$',
+        flat_rate_per_kwh: Number((this.root.querySelector('#pw-flat') as HTMLInputElement).value) || 0,
+        timezone: (this.root.querySelector('#pw-tz') as HTMLInputElement).value.trim() || 'UTC',
+        tou_enabled: (this.root.querySelector('#pw-tou-on') as HTMLInputElement).checked,
+        sample_interval_sec: snap.power?.sample_interval_sec || 30,
+        included_gpus: includedGPUs,
+        tou_rates: touRates,
+      };
+      snap.telemetry = {
+        ...(snap.telemetry || {}),
+        mode: (this.root.querySelector('#tel-mode') as HTMLSelectElement).value,
+        agent_url: (this.root.querySelector('#tel-url') as HTMLInputElement).value.trim(),
+        token_ref: (this.root.querySelector('#tel-tok') as HTMLInputElement).value.trim(),
+      };
+      try {
+        await this.saveSnapshot(snap, 'Update power/TOU & telemetry settings');
+        this.notify('Power, TOU tariff, and telemetry settings saved atomically.');
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    });
+    const applyReqFilter = () => {
+      this.reqSearch = (this.root.querySelector('#req-search') as HTMLInputElement).value.trim();
+      this.reqFrom = (this.root.querySelector('#req-from') as HTMLInputElement).value;
+      this.reqTo = (this.root.querySelector('#req-to') as HTMLInputElement).value;
+      this.reqPage = 0;
+      void this.render();
+    };
+    this.root.querySelector('#req-filter-btn')?.addEventListener('click', applyReqFilter);
+    this.root.querySelector('#req-apply-dates')?.addEventListener('click', applyReqFilter);
+    this.root.querySelector('#req-search')?.addEventListener('keydown', (e) => {
+      if ((e as KeyboardEvent).key === 'Enter') { e.preventDefault(); applyReqFilter(); }
+    });
+    this.root.querySelectorAll('button[data-reqrange]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.reqRange = (b as HTMLElement).dataset.reqrange || '24h';
+        localStorage.setItem('routellm_req_range', this.reqRange);
+        this.reqFrom = '';
+        this.reqTo = '';
+        this.reqPage = 0;
+        void this.render();
+      });
+    });
+    this.root.querySelector('#app-search')?.addEventListener('input', (e) => {
+      this.appSearch = (e.target as HTMLInputElement).value;
+      void this.render().then(() => {
+        const inp = this.root.querySelector('#app-search') as HTMLInputElement | null;
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      });
+    });
+    this.root.querySelectorAll('button[data-range]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.statsRange = (b as HTMLElement).dataset.range || '24h';
+        localStorage.setItem('routellm_stats_range', this.statsRange);
+        this.statsFrom = '';
+        this.statsTo = '';
+        void this.render();
+      });
+    });
+    this.root.querySelector('#hc-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      snap.notifications = snap.notifications || {};
+      snap.notifications.health_check_enabled = (this.root.querySelector('#hc-enabled') as HTMLInputElement).checked;
+      snap.notifications.health_check_min = Math.max(1, Number((this.root.querySelector('#hc-min') as HTMLInputElement).value) || 5);
+      snap.notifications.cooldown_sec = Math.max(10, Number((this.root.querySelector('#nt-cooldown') as HTMLInputElement).value) || 300);
+      try { await this.saveSnapshot(snap, 'Update endpoint health check settings'); } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#hc-check-now')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/v1/endpoints/health/check', { method: 'POST' });
+        const items: any[] = res.items || [];
+        const down = items.filter((x) => !x.up).map((x) => x.name);
+        if (down.length) this.notify(`Checked ${items.length} endpoints — DOWN: ${down.join(', ')}`, true);
+        else this.notify(`All ${items.length} endpoints are UP.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#nt-add-btn')?.addEventListener('click', () => {
+      this.editingNotif = { id: '', name: '', provider: 'discord', enabled: true, url: '', token: '', targets: '', room_id: '', on_circuit_open: true, on_vram_block: false, on_endpoint_down: true, on_endpoint_up: true, on_gpu_temp_c: 0 };
+      void this.render();
+    });
+    this.root.querySelector('#nc-cancel')?.addEventListener('click', () => { this.editingNotif = null; void this.render(); });
+    this.root.querySelector('#notif-ch-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      snap.notifications = snap.notifications || {};
+      const chs: any[] = Array.isArray(snap.notifications.channels) ? snap.notifications.channels : [];
+      const id = this.editingNotif?.id || `nt_${Date.now().toString(36)}`;
+      const entry = {
+        id,
+        name: (this.root.querySelector('#nc-name') as HTMLInputElement).value.trim(),
+        provider: (this.root.querySelector('#nc-provider') as HTMLSelectElement).value,
+        url: (this.root.querySelector('#nc-url') as HTMLInputElement).value.trim(),
+        token: (this.root.querySelector('#nc-token') as HTMLInputElement).value.trim(),
+        room_id: (this.root.querySelector('#nc-room') as HTMLInputElement).value.trim(),
+        targets: (this.root.querySelector('#nc-targets') as HTMLInputElement).value.trim(),
+        on_gpu_temp_c: Math.max(0, Number((this.root.querySelector('#nc-temp') as HTMLInputElement).value) || 0),
+        enabled: (this.root.querySelector('#nc-enabled') as HTMLInputElement).checked,
+        on_circuit_open: (this.root.querySelector('#nc-cb') as HTMLInputElement).checked,
+        on_vram_block: (this.root.querySelector('#nc-vram') as HTMLInputElement).checked,
+        on_endpoint_down: (this.root.querySelector('#nc-ep-down') as HTMLInputElement).checked,
+        on_endpoint_up: (this.root.querySelector('#nc-ep-up') as HTMLInputElement).checked,
+      };
+      const idx = chs.findIndex((x) => x.id === id);
+      if (idx >= 0) chs[idx] = entry; else chs.push(entry);
+      snap.notifications.channels = chs;
+      snap.notifications.enabled = chs.some((x) => x.enabled);
+      try {
+        await this.saveSnapshot(snap, `Save notification ${entry.name}`);
+        this.editingNotif = null;
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-edit-notif]').forEach((b) => b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.editNotif!;
+      if (this.editingNotif && this.editingNotif.id === id) { this.editingNotif = null; void this.render(); return; }
+      const ch = (this.cachedSnap?.notifications?.channels || []).find((x: any) => x.id === id);
+      if (ch) { this.editingNotif = structuredClone(ch); void this.render(); }
+    }));
+    this.root.querySelectorAll('button[data-test-notif]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.testNotif!;
+      try {
+        const res = await api('/api/v1/notifications/test', { method: 'POST', body: JSON.stringify({ channel_id: id }) });
+        if (res.ok) this.notify('Test notification sent.');
+        else this.notify(`Test failed: ${(res.errors || []).join('; ')}`, true);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-notif]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.delNotif!;
+      const snap = structuredClone(this.cachedSnap);
+      snap.notifications = snap.notifications || {};
+      snap.notifications.channels = (snap.notifications.channels || []).filter((x: any) => x.id !== id);
+      try { await this.saveSnapshot(snap, `Delete notification ${id}`); } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelector('#app-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = (this.root.querySelector('#app-name') as HTMLInputElement).value.trim();
+      const allowed = (this.root.querySelector('#app-allowed') as HTMLInputElement).value.split(',').map((s) => s.trim()).filter(Boolean);
+      const existingKey = (this.root.querySelector('#app-key') as HTMLInputElement).value.trim();
+      const rpm_limit = Math.max(0, Number((this.root.querySelector('#app-rpm') as HTMLInputElement).value) || 0);
+      const tpm_limit = Math.max(0, Number((this.root.querySelector('#app-tpm') as HTMLInputElement).value) || 0);
+      const daily_token_limit = Math.max(0, Number((this.root.querySelector('#app-daily') as HTMLInputElement).value) || 0);
+      const expDays = Number((this.root.querySelector('#app-exp') as HTMLInputElement).value) || 0;
+      try {
+        const saved = await api('/api/v1/apps', { method: 'POST', body: JSON.stringify({ name, enabled: true, allowed_models: allowed, rpm_limit, tpm_limit, daily_token_limit }) });
+        if (existingKey) {
+          await api(`/api/v1/apps/${saved.id}/credentials`, {
+            method: 'POST',
+            body: JSON.stringify({ label: 'initial', existing_key: existingKey, weak_ack: true, expires_days: expDays }),
+          });
+          this.notify(`Created app ${name} with your supplied API key.`);
+        } else {
+          this.notify(`Created app ${name}`);
+        }
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-newkey]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.newkey!;
+        try {
+          const res = await api(`/api/v1/apps/${id}/credentials`, { method: 'POST', body: JSON.stringify({ label: 'generated' }) });
+          this.lastCreatedKey = res.api_key;
+          this.notify('Generated new API key (shown once above).');
+        } catch (err: any) {
+          this.notify(err.message, true);
+        }
+        void this.render();
+      });
+    });
+    this.root.querySelector('#savings-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!this.cachedSnap) return;
+      const snap = structuredClone(this.cachedSnap);
+      snap.power = snap.power || {};
+      snap.power.savings_in_per_mtok = Number((this.root.querySelector('#sav-in') as HTMLInputElement).value) || 0;
+      snap.power.savings_out_per_mtok = Number((this.root.querySelector('#sav-out') as HTMLInputElement).value) || 0;
+      try {
+        await this.saveSnapshot(snap, 'Update estimated API savings rates');
+        this.notify('Updated estimated API savings rates.');
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-reveal]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.reveal!;
+        if (this.revealedKeys[id]) {
+          delete this.revealedKeys[id];
+          void this.render();
+          return;
+        }
+        try {
+          const res = await api(`/api/v1/credentials/${id}/reveal`);
+          this.revealedKeys[id] = res.api_key;
+        } catch (err: any) {
+          this.notify(err.message, true);
+        }
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('button[data-revoke]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.revoke!;
+        try {
+          await api(`/api/v1/credentials/${id}/revoke`, { method: 'POST' });
+          this.notify('Credential revoked immediately for new requests.');
+        } catch (err: any) {
+          this.notify(err.message, true);
+        }
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('button[data-discover]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.discover!;
+        try {
+          this.discoverResult = await api(`/api/v1/endpoints/${id}/models`);
+          this.notify(`Discovered models from ${id} (read-only preview).`);
+        } catch (err: any) {
+          this.notify(err.message, true);
+        }
+        void this.render();
+      });
+    });
+    this.root.querySelectorAll('button[data-unload]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = (b as HTMLElement).dataset.unload!;
+        try {
+          await api(`/api/v1/endpoints/${id}/unload`, { method: 'POST' });
+          this.notify(`Unloaded model on ${id}.`);
+        } catch (err: any) {
+          this.notify(err.message, true);
+        }
+        void this.render();
+      });
+    });
+    this.root.querySelector('#sim-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        this.simDraft = {
+          model: (this.root.querySelector('#sim-model') as HTMLSelectElement).value,
+          app_name: (this.root.querySelector('#sim-app') as HTMLSelectElement).value,
+          date: (this.root.querySelector('#sim-date') as HTMLInputElement).value,
+          time: (this.root.querySelector('#sim-time') as HTMLInputElement).value,
+          payload_bytes: Number((this.root.querySelector('#sim-bytes') as HTMLInputElement).value) || 0,
+          has_media: (this.root.querySelector('#sim-media') as HTMLInputElement).checked,
+          has_tools: (this.root.querySelector('#sim-tools') as HTMLInputElement).checked,
+        };
+        this.simResult = await api('/api/v1/simulate', {
+          method: 'POST',
+          body: JSON.stringify(this.simDraft),
+        });
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    });
+    this.root.querySelector('#mock-vram-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/v1/telemetry/mock', {
+          method: 'POST',
+          body: JSON.stringify({
+            free_vram_mib: Number((this.root.querySelector('#mv-free') as HTMLInputElement).value) || 0,
+            model_loaded: (this.root.querySelector('#mv-loaded') as HTMLInputElement).checked,
+            stale: (this.root.querySelector('#mv-stale') as HTMLInputElement).checked,
+          }),
+        });
+        this.notify('Updated mock GPU telemetry.');
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    });
+    this.root.querySelector('#backup-btn')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/v1/backup', { method: 'POST' });
+        this.notify(`Backup created: ${res.path}`);
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    });
+    this.root.querySelector('#save-cfg-btn')?.addEventListener('click', async () => {
+      try {
+        const raw = (this.root.querySelector('#cfg-json') as HTMLTextAreaElement).value;
+        const snapshot = JSON.parse(raw);
+        await api('/api/v1/config', {
+          method: 'PUT',
+          body: JSON.stringify({ expected_version: this.configVersion, note: 'UI edit', snapshot }),
+        });
+        this.notify('Configuration validated and applied atomically.');
+        this.configDraft = '';
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    });
+
+    // --- OIDC / Authelia settings ---
+    this.root.querySelector('#mcp-gen-btn')?.addEventListener('click', () => {
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+      const inp = this.root.querySelector('#mcp-token') as HTMLInputElement | null;
+      if (inp) { inp.value = `rlm-mcp-${hex}`; inp.type = 'text'; }
+    });
+    this.root.querySelector('#mcp-copy-btn')?.addEventListener('click', async () => {
+      const tok = (this.root.querySelector('#mcp-token') as HTMLInputElement)?.value.trim() || '';
+      const snippet = JSON.stringify({
+        mcpServers: {
+          routellm: {
+            url: `${window.location.origin}/mcp`,
+            headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+          },
+        },
+      }, null, 2);
+      try {
+        await navigator.clipboard.writeText(snippet);
+        this.notify('Copied MCP connection JSON to clipboard.');
+      } catch {
+        this.notify('Copy failed — check browser clipboard permissions.', true);
+      }
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-toggle-sec]').forEach((b) => b.addEventListener('click', () => {
+      const key = (b as HTMLElement).dataset.toggleSec!;
+      this.openSettingsSec = this.openSettingsSec === key ? null : key;
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-close-sec]').forEach((b) => b.addEventListener('click', () => {
+      this.openSettingsSec = null;
+      void this.render();
+    }));
+    this.root.querySelector('#hlp-add-btn')?.addEventListener('click', () => {
+      this.editingHelper = { _isNew: true, id: '', name: '', url: '', enabled: true, show_in_overview: true, show_in_system: true };
+      void this.render();
+    });
+    this.root.querySelector('#hlp-cancel')?.addEventListener('click', () => { this.editingHelper = null; void this.render(); });
+    this.root.querySelectorAll('button[data-edit-hlp]').forEach((b) => b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.editHlp!;
+      if (this.editingHelper && !this.editingHelper._isNew && this.editingHelper.id === id) { this.editingHelper = null; void this.render(); return; }
+      const h = (this.cachedSnap?.helpers || []).find((x: any) => x.id === id);
+      if (h) this.editingHelper = { ...structuredClone(h), _isNew: false };
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-hlp]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.delHlp!;
+      const snap = structuredClone(this.cachedSnap);
+      snap.helpers = (snap.helpers || []).filter((x: any) => x.id !== id);
+      try { await this.saveSnapshot(snap, `Delete helper ${id}`); } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelector('#helper-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      snap.helpers = snap.helpers || [];
+      const id = this.editingHelper?.id || ('hlp-' + Math.random().toString(36).slice(2, 8));
+      const item: any = {
+        id,
+        name: (this.root.querySelector('#hlp-name') as HTMLInputElement).value.trim(),
+        url: (this.root.querySelector('#hlp-url') as HTMLInputElement).value.trim().replace(/\/+$/, ''),
+        api_key: (this.root.querySelector('#hlp-key') as HTMLInputElement).value.trim(),
+        enabled: (this.root.querySelector('#hlp-en') as HTMLInputElement).checked,
+        show_in_overview: (this.root.querySelector('#hlp-ov') as HTMLInputElement).checked,
+        show_in_system: (this.root.querySelector('#hlp-sys') as HTMLInputElement).checked,
+      };
+      const idx = snap.helpers.findIndex((x: any) => x.id === id);
+      if (idx >= 0) snap.helpers[idx] = { ...snap.helpers[idx], ...item };
+      else snap.helpers.push(item);
+      try {
+        await this.saveSnapshot(snap, `Save helper ${item.name}`);
+        this.editingHelper = null;
+        this.notify(`Saved helper node ${item.name}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#mcp-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      snap.mcp = {
+        enabled: (this.root.querySelector('#mcp-enabled') as HTMLInputElement).checked,
+        allow_lan: (this.root.querySelector('#mcp-lan') as HTMLInputElement).checked,
+        require_auth: (this.root.querySelector('#mcp-auth') as HTMLInputElement).checked,
+        token: (this.root.querySelector('#mcp-token') as HTMLInputElement).value.trim(),
+      };
+      try { await this.saveSnapshot(snap, 'Update MCP settings'); } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#oidc-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!this.cachedSnap) return;
+      const snap = structuredClone(this.cachedSnap);
+      snap.security = snap.security || {};
+      snap.security.oidc = {
+        enabled: (this.root.querySelector('#o-enabled') as HTMLInputElement).checked,
+        issuer_url: (this.root.querySelector('#o-issuer') as HTMLInputElement).value.trim(),
+        client_id: (this.root.querySelector('#o-client-id') as HTMLInputElement).value.trim(),
+        client_secret_ref: (this.root.querySelector('#o-secret-ref') as HTMLInputElement).value.trim(),
+        redirect_url: (this.root.querySelector('#o-redirect') as HTMLInputElement).value.trim(),
+        scopes: csvList((this.root.querySelector('#o-scopes') as HTMLInputElement).value),
+        group_claim: (this.root.querySelector('#o-claim') as HTMLInputElement).value.trim() || 'groups',
+        admin_groups: csvList((this.root.querySelector('#o-admin-groups') as HTMLInputElement).value),
+        viewer_groups: csvList((this.root.querySelector('#o-viewer-groups') as HTMLInputElement).value),
+      };
+      try {
+        await this.saveSnapshot(snap, 'Update OIDC settings');
+        this.notify('OIDC settings saved atomically.');
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    });
+
+    // --- Endpoints CRUD ---
+    this.root.querySelector('#new-ep-btn')?.addEventListener('click', () => {
+      this.editingEndpoint = { _isNew: true, adapter: 'openai', group_id: this.cachedSnap?.groups?.[0]?.id || 'strata', enabled: true, require_vram_to_wake: false, min_free_vram_mib: 15360 };
+      void this.render();
+    });
+    this.root.querySelector('#cancel-ep-btn')?.addEventListener('click', () => { this.editingEndpoint = null; void this.render(); });
+    this.root.querySelectorAll('button[data-edit-ep]').forEach((b) => b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.editEp!;
+      if (this.editingEndpoint && !this.editingEndpoint._isNew && this.editingEndpoint.id === id) { this.editingEndpoint = null; this.origEditID = ''; void this.render(); return; }
+      this.origEditID = id;
+      this.editingEndpoint = structuredClone((this.cachedSnap?.endpoints || []).find((x: any) => x.id === id));
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-ep]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.delEp!;
+      const snap = structuredClone(this.cachedSnap);
+      snap.endpoints = (snap.endpoints || []).filter((x: any) => x.id !== id);
+      try {
+        await this.saveSnapshot(snap, `Delete endpoint ${id}`);
+        this.notify(`Deleted endpoint ${id}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelector('#ep-check-all-btn')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/v1/endpoints/health/check', { method: 'POST' });
+        const items: any[] = res.items || [];
+        const down = items.filter((x) => !x.up).map((x) => x.name);
+        if (down.length) this.notify(`Health check complete — DOWN: ${down.join(', ')}`, true);
+        else this.notify(`Health check complete — ${items.length} enabled endpoint${items.length === 1 ? '' : 's'} UP.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+    this.root.querySelector('#ep-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      const item: any = {
+        id: (this.root.querySelector('#ep-id') as HTMLInputElement).value.trim(),
+        name: (this.root.querySelector('#ep-name') as HTMLInputElement).value.trim(),
+        base_url: (this.root.querySelector('#ep-url') as HTMLInputElement).value.trim(),
+        adapter: (this.root.querySelector('#ep-adapter') as HTMLSelectElement).value,
+        group_id: (this.root.querySelector('#ep-group') as HTMLSelectElement).value,
+        api_key: (this.root.querySelector('#ep-apikey') as HTMLInputElement).value.trim(),
+        api_key_ref: (this.root.querySelector('#ep-keyref') as HTMLInputElement).value.trim(),
+        min_free_vram_mib: Number((this.root.querySelector('#ep-vram') as HTMLInputElement).value) || 0,
+        unload_path: (this.root.querySelector('#ep-unload-path') as HTMLInputElement).value.trim(),
+        enabled: (this.root.querySelector('#ep-enabled') as HTMLInputElement).checked,
+        require_vram_to_wake: (this.root.querySelector('#ep-req-vram') as HTMLInputElement).checked,
+        supports_unload: (this.root.querySelector('#ep-unload') as HTMLInputElement).checked,
+        allow_keyless_lan: (this.root.querySelector('#ep-keyless') as HTMLInputElement).checked,
+        health_check_enabled: (this.root.querySelector('#ep-hc-enabled') as HTMLInputElement).checked,
+        health_check_min: Math.max(1, Number((this.root.querySelector('#ep-hc-min') as HTMLInputElement).value) || 5),
+        health_path: '/v1/models',
+      };
+      snap.endpoints = snap.endpoints || [];
+      const idx = snap.endpoints.findIndex((x: any) => x.id === (this.origEditID || item.id));
+      let rename: any = undefined;
+      if (idx >= 0) {
+        if (this.origEditID && this.origEditID !== item.id) {
+          rename = { kind: 'endpoint', old_key: this.origEditID, new_key: item.id };
+        }
+        snap.endpoints[idx] = { ...snap.endpoints[idx], ...item };
+      } else {
+        snap.endpoints.push(item);
+      }
+      try {
+        await this.saveSnapshot(snap, `Save endpoint ${item.id}`, rename);
+        this.editingEndpoint = null;
+        this.origEditID = '';
+        this.notify(`Saved endpoint ${item.id}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+
+    // --- Real Models CRUD ---
+    this.root.querySelector('#new-mod-btn')?.addEventListener('click', () => {
+      this.editingModel = { _isNew: true, endpoint_id: this.cachedSnap?.endpoints?.[0]?.id || '', context_window: 262144, max_output_tokens: 32768, capabilities: { text: true, vision: false, tools: true, reasoning: true, structured_output: true } };
+      void this.render();
+    });
+    this.root.querySelector('#cancel-mod-btn')?.addEventListener('click', () => { this.editingModel = null; void this.render(); });
+    this.root.querySelectorAll('button[data-edit-mod]').forEach((b) => b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.editMod!;
+      if (this.editingModel && !this.editingModel._isNew && this.editingModel.id === id) { this.editingModel = null; this.origEditID = ''; void this.render(); return; }
+      this.origEditID = id;
+      this.editingModel = structuredClone((this.cachedSnap?.models || []).find((x: any) => x.id === id));
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-mod]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.delMod!;
+      const snap = structuredClone(this.cachedSnap);
+      snap.models = (snap.models || []).filter((x: any) => x.id !== id);
+      try {
+        await this.saveSnapshot(snap, `Delete model ${id}`);
+        this.notify(`Deleted model ${id}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelector('#mod-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      const item: any = {
+        id: (this.root.querySelector('#mod-id') as HTMLInputElement).value.trim(),
+        endpoint_id: (this.root.querySelector('#mod-ep') as HTMLSelectElement).value,
+        upstream_model: (this.root.querySelector('#mod-up') as HTMLInputElement).value.trim(),
+        display_name: (this.root.querySelector('#mod-disp') as HTMLInputElement).value.trim(),
+        context_window: Number((this.root.querySelector('#mod-ctx') as HTMLInputElement).value) || 262144,
+        max_input_tokens: Number((this.root.querySelector('#mod-ctx') as HTMLInputElement).value) || 225000,
+        max_output_tokens: (() => {
+          const v = (this.root.querySelector('#mod-out') as HTMLInputElement).value.trim();
+          return v === '' ? 0 : Math.max(0, Number(v) || 0);
+        })(),
+        price_in_per_mtok: Number((this.root.querySelector('#mod-pin') as HTMLInputElement).value) || 0,
+        price_out_per_mtok: Number((this.root.querySelector('#mod-pout') as HTMLInputElement).value) || 0,
+        capabilities: {
+          text: (this.root.querySelector('#cap-text') as HTMLInputElement).checked,
+          vision: (this.root.querySelector('#cap-vision') as HTMLInputElement).checked,
+          tools: (this.root.querySelector('#cap-tools') as HTMLInputElement).checked,
+          reasoning: (this.root.querySelector('#cap-reason') as HTMLInputElement).checked,
+          structured_output: (this.root.querySelector('#cap-struct') as HTMLInputElement).checked,
+        },
+      };
+      snap.models = snap.models || [];
+      const idx = snap.models.findIndex((x: any) => x.id === (this.origEditID || item.id));
+      let rename: any = undefined;
+      if (idx >= 0) {
+        if (this.origEditID && this.origEditID !== item.id) {
+          rename = { kind: 'model', old_key: this.origEditID, new_key: item.id };
+        }
+        snap.models[idx] = { ...snap.models[idx], ...item };
+      } else {
+        snap.models.push(item);
+      }
+      try {
+        await this.saveSnapshot(snap, `Save model ${item.id}`, rename);
+        this.editingModel = null;
+        this.origEditID = '';
+        this.notify(`Saved model ${item.id}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+
+    // --- Virtual Models CRUD ---
+    this.root.querySelector('#new-virt-btn')?.addEventListener('click', () => {
+      this.editingVirtual = { _isNew: true, id: 'v-' + Math.random().toString(36).slice(2, 8), candidates: [], auto_max_bytes: 262144, queue_on_primary: true, enabled: true };
+      void this.render();
+    });
+    this.root.querySelector('#cancel-virt-btn')?.addEventListener('click', () => { this.editingVirtual = null; void this.render(); });
+    this.root.querySelectorAll('button[data-edit-virt]').forEach((b) => b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.editVirt!;
+      if (this.editingVirtual && !this.editingVirtual._isNew && this.editingVirtual.id === id) { this.editingVirtual = null; void this.render(); return; }
+      this.editingVirtual = structuredClone((this.cachedSnap?.virtual_models || []).find((x: any) => x.id === id));
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-virt]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.delVirt!;
+      const snap = structuredClone(this.cachedSnap);
+      snap.virtual_models = (snap.virtual_models || []).filter((x: any) => x.id !== id);
+      try {
+        await this.saveSnapshot(snap, `Delete virtual model ${id}`);
+        this.notify(`Deleted virtual model ${id}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelector('#virt-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      const item: any = {
+        id: this.editingVirtual.id || ('v-' + Math.random().toString(36).slice(2, 8)),
+        name: (this.root.querySelector('#v-name') as HTMLInputElement).value.trim(),
+        candidates: csvList((this.root.querySelector('#v-cands') as HTMLInputElement).value),
+        auto_max_bytes: Number((this.root.querySelector('#v-bytes') as HTMLInputElement).value) || 0,
+        description: (this.root.querySelector('#v-desc') as HTMLInputElement).value.trim(),
+        enabled: (this.root.querySelector('#v-enabled') as HTMLInputElement).checked,
+        queue_on_primary: (this.root.querySelector('#v-queue') as HTMLInputElement).checked,
+        require_vision: (this.root.querySelector('#v-vis') as HTMLInputElement).checked,
+        require_tools: (this.root.querySelector('#v-tools') as HTMLInputElement).checked,
+        require_reasoning: (this.root.querySelector('#v-reason') as HTMLInputElement).checked,
+      };
+      snap.virtual_models = snap.virtual_models || [];
+      const idx = snap.virtual_models.findIndex((x: any) => x.id === item.id);
+      if (idx >= 0) snap.virtual_models[idx] = { ...snap.virtual_models[idx], ...item };
+      else snap.virtual_models.push(item);
+      try {
+        await this.saveSnapshot(snap, `Save virtual model ${item.name}`);
+        this.editingVirtual = null;
+        this.notify(`Saved virtual model ${item.name}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+
+    // --- Aliases CRUD ---
+    this.root.querySelector('#new-alias-btn')?.addEventListener('click', () => {
+      this.editingAlias = { _isNew: true, id: 'a-' + Math.random().toString(36).slice(2, 8), model_id: this.cachedSnap?.models?.[0]?.id || '', pinned: true, enabled: true, max_output_tokens: 16384, defaults: { temperature: 0.7, top_p: 0.8, reasoning_effort: 'none', reasoning_budget_tokens: 0, presence_penalty: 0 } };
+      void this.render();
+    });
+    this.root.querySelector('#cancel-alias-btn')?.addEventListener('click', () => { this.editingAlias = null; void this.render(); });
+    this.root.querySelectorAll('button[data-edit-alias]').forEach((b) => b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.editAlias!;
+      if (this.editingAlias && !this.editingAlias._isNew && this.editingAlias.id === id) { this.editingAlias = null; void this.render(); return; }
+      this.editingAlias = structuredClone((this.cachedSnap?.aliases || []).find((x: any) => x.id === id));
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-alias]').forEach((b) => b.addEventListener('click', async () => {
+      const id = (b as HTMLElement).dataset.delAlias!;
+      const snap = structuredClone(this.cachedSnap);
+      snap.aliases = (snap.aliases || []).filter((x: any) => x.id !== id);
+      try {
+        await this.saveSnapshot(snap, `Delete alias ${id}`);
+        this.notify(`Deleted alias ${id}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    }));
+    this.root.querySelector('#alias-form')?.addEventListener('input', () => {
+      const ta = this.root.querySelector('#a-live-json') as HTMLTextAreaElement | null;
+      if (!ta) return;
+      const d: Record<string, any> = {
+        temperature: Number((this.root.querySelector('#a-temp') as HTMLInputElement).value),
+        top_p: Number((this.root.querySelector('#a-topp') as HTMLInputElement).value),
+        reasoning_effort: (this.root.querySelector('#a-effort') as HTMLSelectElement).value,
+        reasoning_budget_tokens: Number((this.root.querySelector('#a-budget') as HTMLInputElement).value) || 0,
+        presence_penalty: Number((this.root.querySelector('#a-pres') as HTMLInputElement).value),
+      };
+      const tk = (this.root.querySelector('#a-topk') as HTMLInputElement).value.trim();
+      const mp = (this.root.querySelector('#a-minp') as HTMLInputElement).value.trim();
+      const rp = (this.root.querySelector('#a-rep') as HTMLInputElement).value.trim();
+      if (tk !== '') d.top_k = Number(tk);
+      if (mp !== '') d.min_p = Number(mp);
+      if (rp !== '') d.repetition_penalty = Number(rp);
+      let extra: Record<string, any> = {};
+      const addRaw = (this.root.querySelector('#a-add-params') as HTMLTextAreaElement).value.trim();
+      if (addRaw) { try { const p = JSON.parse(addRaw); if (p && typeof p === 'object' && !Array.isArray(p)) extra = p; } catch {} }
+      const modSel = this.root.querySelector('#a-model') as HTMLSelectElement;
+      const modLbl = modSel?.options[modSel.selectedIndex]?.text || '';
+      ta.value = JSON.stringify({ model: modLbl, max_tokens: Number((this.root.querySelector('#a-maxout') as HTMLInputElement).value) || 0, ...d, ...extra }, null, 2);
+    });
+    this.root.querySelector('#alias-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      const prevDefaults = this.editingAlias.defaults || {};
+      const effort = (this.root.querySelector('#a-effort') as HTMLSelectElement).value;
+      const budget = Number((this.root.querySelector('#a-budget') as HTMLInputElement).value) || 0;
+      const addRaw = (this.root.querySelector('#a-add-params') as HTMLTextAreaElement).value.trim();
+      const addMode = (this.root.querySelector('#a-add-mode') as HTMLSelectElement).value;
+      let additionalParams: any = undefined;
+      if (addRaw !== '') {
+        try {
+          const parsed = JSON.parse(addRaw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            this.notify('Additional parameters must be a JSON object (e.g. {"experimental_speed_projection": true}).', true);
+            void this.render();
+            return;
+          }
+          additionalParams = parsed;
+        } catch (parseErr: any) {
+          this.notify(`Invalid Additional parameters JSON: ${parseErr.message}`, true);
+          void this.render();
+          return;
+        }
+      }
+      const nextDefaults: Record<string, any> = {
+        ...prevDefaults,
+        temperature: Number((this.root.querySelector('#a-temp') as HTMLInputElement).value),
+        top_p: Number((this.root.querySelector('#a-topp') as HTMLInputElement).value),
+        reasoning_effort: effort,
+        reasoning_budget_tokens: budget,
+        presence_penalty: Number((this.root.querySelector('#a-pres') as HTMLInputElement).value),
+      };
+      const tk = (this.root.querySelector('#a-topk') as HTMLInputElement).value.trim();
+      const mp = (this.root.querySelector('#a-minp') as HTMLInputElement).value.trim();
+      const rp = (this.root.querySelector('#a-rep') as HTMLInputElement).value.trim();
+      if (tk !== '') nextDefaults.top_k = Number(tk); else delete nextDefaults.top_k;
+      if (mp !== '') nextDefaults.min_p = Number(mp); else delete nextDefaults.min_p;
+      if (rp !== '') nextDefaults.repetition_penalty = Number(rp); else delete nextDefaults.repetition_penalty;
+      const item: any = {
+        id: this.editingAlias.id || ('a-' + Math.random().toString(36).slice(2, 8)),
+        name: (this.root.querySelector('#a-name') as HTMLInputElement).value.trim(),
+        model_id: (this.root.querySelector('#a-model') as HTMLSelectElement).value,
+        swift_profile: (this.root.querySelector('#a-swift') as HTMLSelectElement).value,
+        max_output_tokens: Number((this.root.querySelector('#a-maxout') as HTMLInputElement).value) || 0,
+        enabled: (this.root.querySelector('#a-enabled') as HTMLInputElement).checked,
+        pinned: (this.root.querySelector('#a-pinned') as HTMLInputElement).checked,
+        additional_params_mode: addMode,
+        defaults: nextDefaults,
+      };
+      if (additionalParams !== undefined) {
+        item.additional_params = additionalParams;
+      } else {
+        delete item.additional_params;
+      }
+      snap.aliases = snap.aliases || [];
+      const idx = snap.aliases.findIndex((x: any) => x.id === item.id);
+      if (idx >= 0) snap.aliases[idx] = { ...snap.aliases[idx], ...item };
+      else snap.aliases.push(item);
+      try {
+        await this.saveSnapshot(snap, `Save alias ${item.name}`);
+        this.editingAlias = null;
+        this.notify(`Saved alias ${item.name}.`);
+      } catch (err: any) { this.notify(err.message, true); }
+      void this.render();
+    });
+  }
+}
+
+function prettyJSON(raw: string): string {
+  if (!raw) return '{}';
+  try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
+}
+
+function fmtUptime(sec: number): string {
+  if (!sec || sec <= 0) return '—';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+function csvList(s: string): string[] {
+  return s.split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+function esc(s: unknown): string {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function fmtTok(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+function rangeMs(r: string): number {
+  switch (r) {
+    case '7d': return 7 * 86400_000;
+    case '30d': return 30 * 86400_000;
+    case '365d': return 365 * 86400_000;
+    default: return 86400_000;
+  }
+}
+
+function rangeDates(r: string): [string, string] {
+  if (r === 'all') return ['', ''];
+  const to = new Date();
+  const from = new Date(to.getTime() - rangeMs(r));
+  const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return [fmt(from), fmt(to)];
+}
+
+function shortDate(iso: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString([], { month: '2-digit', day: '2-digit' });
+}
+
+function shortTime(iso: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}

@@ -1,0 +1,66 @@
+# Local Windows Docker Desktop development stack (Linux containers).
+# Uses a Docker named volume for SQLite (never SMB/network drive).
+# Exposes routeLLM on separate development port 18030.
+# Does NOT touch production Strata/Basalt backends.
+
+services:
+  mock-strata:
+    build:
+      context: .
+      target: mock
+    command:
+      - --name=strata
+      - --model=qwen3.8-flash-next
+      - --listen=0.0.0.0:18020
+      - --delay-ms=150
+    environment:
+      MOCK_API_KEY: "dev-mock-strata-key"
+    restart: unless-stopped
+
+  mock-basalt:
+    build:
+      context: .
+      target: mock
+    command:
+      - --name=basalt
+      - --model=qwen4-35b-a3b
+      - --listen=0.0.0.0:18028
+      - --delay-ms=80
+    restart: unless-stopped
+
+  routellm:
+    build:
+      context: .
+      target: runtime
+    image: routellm:dev
+    depends_on:
+      - mock-strata
+      - mock-basalt
+    ports:
+      - "18030:8080"
+    environment:
+      ROUTELLM_DATA_DIR: /data
+      ROUTELLM_LISTEN_ADDR: "0.0.0.0:8080"
+      ROUTELLM_APPLY_ENV_OVERRIDES: "true"
+      ROUTELLM_STRATA_URL: "http://mock-strata:18020/v1"
+      ROUTELLM_BASALT_URL: "http://mock-basalt:18028/v1"
+      STRATA_API_KEY: "dev-mock-strata-key"
+      ROUTELLM_TELEMETRY_MODE: "mock"
+      ROUTELLM_MOCK_LOADED: "true"
+      # Dev-only convenience bootstrap (change/remove for production)
+      ROUTELLM_BOOTSTRAP_ADMIN_USER: "admin"
+      ROUTELLM_BOOTSTRAP_ADMIN_PASSWORD: "dev-change-me-123"
+      ROUTELLM_DEV_API_KEY: "rlm-dev-local-test-key-0001"
+    volumes:
+      - routellm_dev_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  routellm_dev_data:

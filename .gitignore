@@ -1,0 +1,16 @@
+# Secrets & local references
+references/
+.env
+.env.*
+*.key
+*.pem
+*.db
+*.db-wal
+*.db-shm
+data/
+dist/
+*.tar
+*.tar.gz
+web/node_modules/
+web/dist/
+bin/
