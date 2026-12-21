@@ -37,26 +37,54 @@ Run the same container image on any remote Linux GPU server with `HELPER=true` a
 
 ## Screenshots
 
-<img width="1262" height="1271" alt="image" src="https://github.com/user-attachments/assets/23fb0529-a029-492b-91ab-25a75a796930" />
+### Overview
+Live gateway snapshot featuring a copyable `/v1` endpoint bar, 24h median decode/prefill sparklines, active slot grid, per-GPU load/temp/power/VRAM bars (including remote helper nodes like `[n305]`), host & helper CPU/RAM cards, concurrency group status, and a customizable recent requests table.
 
-<img width="1262" height="1104" alt="image" src="https://github.com/user-attachments/assets/0b5bddc4-a130-4e3f-90ac-55379bec46c8" />
+<p align="center">
+  <img width="1100" alt="routeLLM Overview Dashboard" src="https://github.com/user-attachments/assets/23fb0529-a029-492b-91ab-25a75a796930" />
+</p>
 
-<img width="1262" height="1217" alt="image" src="https://github.com/user-attachments/assets/b3da1c5e-ab01-4c6e-9cb9-86b7ff6492b4" />
+### System & GPU Telemetry
+Historical CPU, memory, and total GPU power charts with date-range selectors, detailed per-GPU cards (load, power, clocks, VRAM, PCIe link speed, UUID/bus), remote helper CPU/RAM & GPU monitoring, and a 24h electricity cost breakdown sorted by GPU and Time-of-Use (TOU) tariff tier.
 
-<img width="1260" height="433" alt="image" src="https://github.com/user-attachments/assets/020adebb-d403-4490-9d41-ba4fe815d088" />
+<p align="center">
+  <img width="1100" alt="routeLLM System and GPU Telemetry" src="https://github.com/user-attachments/assets/0b5bddc4-a130-4e3f-90ac-55379bec46c8" />
+</p>
 
-<img width="1262" height="1197" alt="image" src="https://github.com/user-attachments/assets/9592007a-119d-4394-8488-6357f2499d2b" />
+### Statistics & Cost Savings
+Token and request time-series graphs, estimated net savings (per-model API savings minus measured electricity cost), usage breakdowns by virtual model, endpoint, application, and real alias/model, plus p50/p95/p99 duration and TTFT latency percentiles.
 
-<img width="1266" height="950" alt="image" src="https://github.com/user-attachments/assets/b9f3e400-ecdb-439d-9724-39b2a5292be7" />
+<p align="center">
+  <img width="1100" alt="routeLLM Statistics and Cost Savings" src="https://github.com/user-attachments/assets/b3da1c5e-ab01-4c6e-9cb9-86b7ff6492b4" />
+</p>
 
-<img width="1259" height="1038" alt="image" src="https://github.com/user-attachments/assets/8aa53f33-bff7-49de-ae52-0e5a633c5a9d" />
+### Apps & Keys
+Create apps with scoped model allowlists, optional existing API keys, RPM/TPM/daily token limits, and expiry dates. Includes instant search and per-key admin reveal, copy, revoke, and delete controls — all keys are hashed for auth and encrypted at rest.
 
+<p align="center">
+  <img width="1100" alt="routeLLM Apps and Keys" src="https://github.com/user-attachments/assets/020adebb-d403-4490-9d41-ba4fe815d088" />
+</p>
 
+### Endpoints & Concurrency Groups
+Manage isolated concurrency groups (capacity, queue limits, FIFO/weighted policy, circuit breakers), backend endpoints with encrypted keys, live health pills (`Check All Health`), and real models with context windows, token pricing (`$/1M In / Out`), and capability flags.
 
+<p align="center">
+  <img width="1100" alt="routeLLM Endpoints and Concurrency Groups" src="https://github.com/user-attachments/assets/9592007a-119d-4394-8488-6357f2499d2b" />
+</p>
 
+### Aliases & Virtual Models
+Define virtual models with ordered primary → overflow failover chains and pinned aliases mapped directly to `Model: ID (Upstream Model)`, with per-alias sampling defaults, Swift profiles, reasoning budgets, and Strata Experimental Speed Projection (`ESP`) badges.
 
+<p align="center">
+  <img width="1100" alt="routeLLM Aliases and Virtual Models" src="https://github.com/user-attachments/assets/b9f3e400-ecdb-439d-9724-39b2a5292be7" />
+</p>
 
+### Rule Engine & Route Simulator
+Test routing behavior before sending traffic with an interactive simulator showing the step-by-step decision flow (`Request → Rules Matched → Routed To → Upstream`). Build priority-tiered `When / And if / Then do` automations inline with day-of-week chips and custom routing actions.
 
+<p align="center">
+  <img width="1100" alt="routeLLM Rule Engine and Simulator" src="https://github.com/user-attachments/assets/8aa53f33-bff7-49de-ae52-0e5a633c5a9d" />
+</p>
 
 ## License
 
