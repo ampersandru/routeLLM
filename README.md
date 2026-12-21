@@ -18,7 +18,7 @@ Other services were too heavy (LiteLLM used about 800mb of system memory with th
 - **Tiered Rule Engine & Simulator** — `When / And if / Then do` automations (app, model, time, days of week, group load) with priority ordering and an interactive route simulator.
 - **Per-Alias Parameters & ESP Support** — Configure temperature, `top_p`, `top_k`, `min_p`, `presence_penalty`, `repetition_penalty`, reasoning effort/budget, and arbitrary nested JSON overrides (including Strata Experimental Speed Projection) with a live editable JSON preview.
 - **Apps, Keys & Rate Limits** — Scoped API keys hashed with a keyed digest and encrypted at rest (`AES-256-GCM`) for admin reveal, with per-app allowed models, optional expiry, RPM/TPM/daily token limits, and live search.
-- **System & Multi-Host GPU Telemetry** — Live host CPU, memory, load average, uptime, and NVIDIA GPU metrics (load, temp, power, clocks, VRAM, PCIe link speed). Deploy the same image with `HELPER=true` on remote machines to merge their CPU, RAM, and GPUs into the main dashboard.
+- **System & Multi-Host GPU Telemetry** — Live host CPU, memory, load average, uptime, and NVIDIA/Intel/AMD GPU metrics (load, temp, power, clocks, VRAM, PCIe link speed). Deploy the same image with `HELPER=true` on remote machines to merge their CPU, RAM, and GPUs into the main dashboard. Tested with Nvidia, metrics from AMD and Intel remain untested.
 - **Electricity Cost & Time-of-Use (TOU) Tracking** — Track kWh and estimated electricity costs across flat or TOU utility schedules with per-GPU selection and cost breakdowns compared against per-model API savings.
 - **Dashboard & Analytics** — Overview, System, Statistics (tokens, requests, latency percentiles, cost savings), Requests (filtering, pagination, column picker, CSV export), Endpoints, Aliases & Virtual Models, Rule Engine, Settings, and Audit Log.
 - **Built-in MCP Server** — Exposes a Streamable HTTP MCP endpoint (`/mcp`) so AI agents can query usage/health, manage helper nodes, inspect/update config safely, and test notifications.
@@ -64,9 +64,8 @@ routeLLM uses five building blocks to route requests cleanly across your local G
 ### Overview
 Live gateway snapshot featuring a copyable `/v1` endpoint bar, 24h median decode/prefill sparklines, active slot grid, per-GPU load/temp/power/VRAM bars (including remote helper nodes like `[n305]`), host & helper CPU/RAM cards, concurrency group status, and a customizable recent requests table.
 
-<p align="center">
-  <img width="1100" alt="routeLLM Overview Dashboard" src="https://github.com/user-attachments/assets/23fb0529-a029-492b-91ab-25a75a796930" />
-</p>
+<img width="1264" height="1271" alt="image" src="https://github.com/user-attachments/assets/c06ae5b5-7291-4086-bc62-6d41197a9fdc" />
+
 
 ### System & GPU Telemetry
 Historical CPU, memory, and total GPU power charts with date-range selectors, detailed per-GPU cards (load, power, clocks, VRAM, PCIe link speed, UUID/bus), remote helper CPU/RAM & GPU monitoring, and a 24h electricity cost breakdown sorted by GPU and Time-of-Use (TOU) tariff tier.
