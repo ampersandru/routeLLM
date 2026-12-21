@@ -35,6 +35,29 @@ Run the same container image on any remote Linux GPU server with `HELPER=true` a
 - [docs/REVERSE_PROXY.md](./docs/REVERSE_PROXY.md) — Nginx and Caddy examples
 - [docs/MIGRATION_MAP.md](./docs/MIGRATION_MAP.md) — LiteLLM alias and parameter mapping
 
+## Screenshots
+
+<img width="1262" height="1271" alt="image" src="https://github.com/user-attachments/assets/23fb0529-a029-492b-91ab-25a75a796930" />
+
+<img width="1262" height="1104" alt="image" src="https://github.com/user-attachments/assets/0b5bddc4-a130-4e3f-90ac-55379bec46c8" />
+
+<img width="1262" height="1217" alt="image" src="https://github.com/user-attachments/assets/b3da1c5e-ab01-4c6e-9cb9-86b7ff6492b4" />
+
+<img width="1260" height="433" alt="image" src="https://github.com/user-attachments/assets/020adebb-d403-4490-9d41-ba4fe815d088" />
+
+<img width="1262" height="1197" alt="image" src="https://github.com/user-attachments/assets/9592007a-119d-4394-8488-6357f2499d2b" />
+
+<img width="1266" height="950" alt="image" src="https://github.com/user-attachments/assets/b9f3e400-ecdb-439d-9724-39b2a5292be7" />
+
+<img width="1259" height="1038" alt="image" src="https://github.com/user-attachments/assets/8aa53f33-bff7-49de-ae52-0e5a633c5a9d" />
+
+
+
+
+
+
+
+
 ## License
 
 MIT
