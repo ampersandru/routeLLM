@@ -99,12 +99,20 @@ Define virtual models with ordered primary → overflow failover chains and pinn
 
 <img width="1264" height="1148" alt="image" src="https://github.com/user-attachments/assets/bd20e46b-37ab-4792-a8e9-d18ed035c7ec" />
 
+### routeLLM AI Chat
+Use one of your added models to ask routeLLM questions like "How much money have I saved in the past 20 days?" or "Update all aliases beginning in "Qwen4" with a Max Output Tokens of 32768 tokens" or "Create a rule when there is a Frigate request between 5pm and 8pm on Sundays, use the 5060ti group" 
+
+<img width="403" height="566" alt="image" src="https://github.com/user-attachments/assets/3a5d5244-e7a7-48fe-83ea-ea3585a23474" />
 
 ### Rule Engine & Route Simulator
 Test routing behavior before sending traffic with an interactive simulator showing the step-by-step decision flow (`Request → Rules Matched → Routed To → Upstream`). Build priority-tiered `When / And if / Then do` automations inline with day-of-week chips and custom routing actions.
 
 <img width="1261" height="1228" alt="image" src="https://github.com/user-attachments/assets/52236fdb-d47b-4a6d-8534-9e1a89c3a715" />
 
+### Backups!
+Semi-robust backup system to fully backup routeLLM database and config on your schedule. Any config updates that routeLLM AI creates will create a backup point prior to making changes.
+
+<img width="1230" height="244" alt="image" src="https://github.com/user-attachments/assets/19c3e4c7-39a4-4dec-b6e2-f6f71987089e" />
 
 ## License
 
