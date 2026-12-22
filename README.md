@@ -28,7 +28,7 @@ Other services were too heavy (LiteLLM used about 800mb of system memory with th
 ## Quick Start
 
 ```bash
-docker build --platform linux/amd64 --target runtime -t routellm:1.7.4 .
+docker build --platform linux/amd64 --target runtime -t routellm:1.11.3 .
 ```
 
 See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for Windows PowerShell dev commands and Linux/Unraid Dockhand deployment instructions.
