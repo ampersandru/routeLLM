@@ -97,7 +97,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		reply(map[string]any{})
 	case "tools/list":
-		reply(map[string]any{"tools": mcpToolDefs()})
+		reply(map[string]any{"tools": allMCPToolDefs()})
 	case "tools/call":
 		var p struct {
 			Name      string         `json:"name"`
@@ -310,21 +310,83 @@ func (s *Server) callMCPTool(r *http.Request, name string, args map[string]any) 
 		snap := s.snap.Load()
 		hwSamples, _ := s.store.QueryHardwareSamples(f.From, f.To, 5000)
 		ps := sysinfo.ComputePowerSummary(hwSamples, snap.Power)
+		type pricePair struct {
+			in, out float64
+			label   string
+		}
+		prices := map[string]pricePair{}
+		for _, m := range snap.Models {
+			lbl := m.UpstreamModel
+			if lbl == "" {
+				lbl = m.ID
+			}
+			pp := pricePair{in: m.PriceInPerMTok, out: m.PriceOutPerMTok, label: lbl}
+			if m.UpstreamModel != "" {
+				prices[m.UpstreamModel] = pp
+			}
+			prices[m.ID] = pp
+		}
+		type modelSaving struct {
+			Model           string  `json:"model"`
+			Requests        int64   `json:"requests"`
+			InputTokens     int64   `json:"input_tokens"`
+			OutputTokens    int64   `json:"output_tokens"`
+			PriceInPerMTok  float64 `json:"price_in_per_mtok"`
+			PriceOutPerMTok float64 `json:"price_out_per_mtok"`
+			SavingsUSD      float64 `json:"savings_usd"`
+		}
+		savMap := map[string]*modelSaving{}
+		var totalSavings float64
+		for _, g := range sum.ByModel {
+			if g.Key == "" {
+				continue
+			}
+			pp := prices[g.Key]
+			lbl := g.Key
+			if pp.label != "" {
+				lbl = pp.label
+			}
+			sUSD := (float64(g.InputTokens)/1_000_000)*pp.in + (float64(g.OutputTokens)/1_000_000)*pp.out
+			totalSavings += sUSD
+			ms, exists := savMap[lbl]
+			if !exists {
+				ms = &modelSaving{Model: lbl, PriceInPerMTok: pp.in, PriceOutPerMTok: pp.out}
+				savMap[lbl] = ms
+			}
+			ms.Requests += g.Requests
+			ms.InputTokens += g.InputTokens
+			ms.OutputTokens += g.OutputTokens
+			ms.SavingsUSD += sUSD
+		}
+		savList := make([]modelSaving, 0, len(savMap))
+		for _, v := range savMap {
+			savList = append(savList, *v)
+		}
 		return map[string]any{
-			"window_from":      f.From,
-			"window_to":        f.To,
-			"total_requests":   sum.TotalRequests,
-			"input_tokens":     sum.InputTokens,
-			"output_tokens":    sum.OutputTokens,
-			"cached_tokens":    sum.CachedTokens,
-			"total_tokens":     sum.InputTokens + sum.OutputTokens,
-			"by_app":           sum.ByApp,
-			"by_endpoint":      sum.ByEndpoint,
-			"by_virtual_model": sum.ByVirtualModel,
-			"by_alias":         sum.ByAlias,
-			"electricity_cost": ps.TotalCost,
-			"electricity_kwh":  ps.TotalKWh,
-			"currency":         ps.Currency,
+			"window_from":               f.From,
+			"window_to":                 f.To,
+			"total_requests":            sum.TotalRequests,
+			"success_count":             sum.SuccessCount,
+			"error_count":               sum.ErrorCount,
+			"input_tokens":              sum.InputTokens,
+			"output_tokens":             sum.OutputTokens,
+			"cached_tokens":             sum.CachedTokens,
+			"total_tokens":              sum.InputTokens + sum.OutputTokens,
+			"by_app":                    sum.ByApp,
+			"by_model":                  sum.ByModel,
+			"by_endpoint":               sum.ByEndpoint,
+			"by_virtual_model":          sum.ByVirtualModel,
+			"by_alias":                  sum.ByAlias,
+			"estimated_api_savings_usd": totalSavings,
+			"savings_by_model":          savList,
+			"electricity_cost":          ps.TotalCost,
+			"electricity_kwh":           ps.TotalKWh,
+			"net_savings_usd":           totalSavings - ps.TotalCost,
+			"currency":                  ps.Currency,
+			"duration_p50_ms":           sum.DurationP50MS,
+			"duration_p95_ms":           sum.DurationP95MS,
+			"decode_tps_median":         sum.DecodeTPSMedian,
+			"prefill_tps_median":        sum.PrefillTPSMedian,
 		}, nil
 
 	case "list_requests":
@@ -384,6 +446,12 @@ func (s *Server) callMCPTool(r *http.Request, name string, args map[string]any) 
 			return nil, err
 		}
 		prev := s.snap.Load()
+		// Never overwrite a real MCP token with the redacted placeholder or empty string.
+		if next.MCP.Token == "••••••••" || strings.TrimSpace(next.MCP.Token) == "" {
+			if prev.MCP.Token != "" && prev.MCP.Token != "••••••••" {
+				next.MCP.Token = prev.MCP.Token
+			}
+		}
 		prevKeys := map[string]string{}
 		for _, ep := range prev.Endpoints {
 			if ep.APIKeyEnc != "" {
@@ -613,7 +681,7 @@ func (s *Server) callMCPTool(r *http.Request, name string, args map[string]any) 
 		return map[string]any{"ok": true, "version": saved.Version}, nil
 
 	default:
-		return nil, fmt.Errorf("unknown tool %q", name)
+		return s.callExtraMCPTool(r, name, args)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -52,6 +53,10 @@ type Server struct {
 	mux        *http.ServeMux
 	startAt    time.Time
 	version    string
+	spendMu    sync.Mutex
+	spendAt    time.Time
+	spendVer   int64
+	spendCache map[string]float64
 }
 
 func New(st *store.Store, initial *config.Snapshot, keySecret []byte, version string) (*Server, error) {
@@ -87,6 +92,7 @@ func New(st *store.Store, initial *config.Snapshot, keySecret []byte, version st
 	s.px.OnTokenUsage = func(appID string, totalTokens int64) {
 		s.appRL.RecordTokens(appID, totalTokens)
 	}
+	s.px.GetModelSpend = s.cachedModelSpendUSD
 	if IsHelperMode() {
 		s.registerHelperRoutes()
 	} else {
@@ -136,6 +142,7 @@ func (s *Server) StartBackgroundJobs(ctx context.Context) {
 				if days := s.snap.Load().Storage.RetentionDays; days > 0 {
 					_, _ = s.store.Prune(days)
 				}
+				s.maybeAutoBackup(ctx)
 			}
 		}
 	}()
@@ -352,7 +359,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/endpoints/{id}/models", s.requireSession(true, s.handleDiscoverModels))
 	s.mux.HandleFunc("POST /api/v1/endpoints/{id}/unload", s.requireSession(true, s.handleUnloadEndpoint))
 	s.mux.HandleFunc("GET /api/v1/audit", s.requireSession(false, s.handleListAudit))
+	s.mux.HandleFunc("GET /api/v1/backups", s.requireSession(true, s.handleListBackups))
 	s.mux.HandleFunc("POST /api/v1/backup", s.requireSession(true, s.handleBackup))
+	s.mux.HandleFunc("POST /api/v1/backups/restore", s.requireSession(true, s.handleRestoreBackup))
+	s.mux.HandleFunc("DELETE /api/v1/backups/{name}", s.requireSession(true, s.handleDeleteBackup))
+	s.mux.HandleFunc("POST /api/v1/chat", s.requireSession(true, s.handleAIChat))
 	s.mux.HandleFunc("GET /api/v1/helpers", s.requireSession(false, s.handleListHelpersStatus))
 	s.mux.HandleFunc("POST /api/v1/notifications/test", s.requireSession(true, s.handleTestNotifications))
 	s.mux.HandleFunc("POST /api/v1/telemetry/mock", s.requireSession(true, s.handleSetMockTelemetry))
@@ -849,6 +860,71 @@ func (s *Server) handleExportRequests(w http.ResponseWriter, r *http.Request, se
 	cw.Flush()
 }
 
+func (s *Server) cachedModelSpendUSD(snap *config.Snapshot) map[string]float64 {
+	if snap == nil {
+		return nil
+	}
+	hasCostRule := false
+	for _, r := range snap.Rules {
+		if r.Enabled && r.MatchCostModel != "" && r.MatchCostUSD > 0 {
+			hasCostRule = true
+			break
+		}
+	}
+	if !hasCostRule {
+		return nil
+	}
+	s.spendMu.Lock()
+	if s.spendCache != nil && s.spendVer == snap.Version && time.Since(s.spendAt) < 30*time.Second {
+		out := s.spendCache
+		s.spendMu.Unlock()
+		return out
+	}
+	s.spendMu.Unlock()
+
+	now := time.Now().UTC()
+	out := map[string]float64{}
+	// Group models by billing cycle start date so we run the minimum number of SQL queries.
+	sinceCache := map[string]map[string][2]int64{}
+	for _, m := range snap.Models {
+		if m.PriceInPerMTok == 0 && m.PriceOutPerMTok == 0 {
+			continue
+		}
+		since := m.BillingCycleStart(now).Format(time.RFC3339)
+		toks, ok := sinceCache[since]
+		if !ok {
+			var err error
+			toks, err = s.store.ComputeModelTokensSince(since)
+			if err != nil {
+				continue
+			}
+			sinceCache[since] = toks
+		}
+		var inTok, outTok int64
+		if pair, ok := toks[m.UpstreamModel]; ok && m.UpstreamModel != "" {
+			inTok += pair[0]
+			outTok += pair[1]
+		}
+		if m.ID != "" && m.ID != m.UpstreamModel {
+			if pair, ok := toks[m.ID]; ok {
+				inTok += pair[0]
+				outTok += pair[1]
+			}
+		}
+		cost := (float64(inTok)/1_000_000)*m.PriceInPerMTok + (float64(outTok)/1_000_000)*m.PriceOutPerMTok
+		out[m.ID] = cost
+		if m.UpstreamModel != "" {
+			out[m.UpstreamModel] = cost
+		}
+	}
+	s.spendMu.Lock()
+	s.spendCache = out
+	s.spendAt = time.Now()
+	s.spendVer = snap.Version
+	s.spendMu.Unlock()
+	return out
+}
+
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, sess store.Session) {
 	f := parseFilter(r)
 	if f.From == "" {
@@ -887,11 +963,13 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, sess store.
 		prices[m.ID] = pp
 	}
 	type modelSaving struct {
-		Key          string  `json:"key"`
-		Requests     int64   `json:"requests"`
-		InputTokens  int64   `json:"input_tokens"`
-		OutputTokens int64   `json:"output_tokens"`
-		SavingsUSD   float64 `json:"savings_usd"`
+		Key             string  `json:"key"`
+		Requests        int64   `json:"requests"`
+		InputTokens     int64   `json:"input_tokens"`
+		OutputTokens    int64   `json:"output_tokens"`
+		PriceInPerMTok  float64 `json:"price_in_per_mtok"`
+		PriceOutPerMTok float64 `json:"price_out_per_mtok"`
+		SavingsUSD      float64 `json:"savings_usd"`
 	}
 	savMap := map[string]*modelSaving{}
 	var totalSavings float64
@@ -909,7 +987,11 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, sess store.
 		totalSavings += sUSD
 		ms, exists := savMap[lbl]
 		if !exists {
-			ms = &modelSaving{Key: lbl}
+			ms = &modelSaving{
+				Key:             lbl,
+				PriceInPerMTok:  pp.in,
+				PriceOutPerMTok: pp.out,
+			}
 			savMap[lbl] = ms
 		}
 		ms.Requests += g.Requests
@@ -1258,6 +1340,18 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request, sess st
 			}
 		}
 	}
+	// Never overwrite a real MCP token with the redacted placeholder or empty string.
+	if body.Snapshot.MCP.Token == "••••••••" || strings.TrimSpace(body.Snapshot.MCP.Token) == "" {
+		if prevSnap.MCP.Token != "" && prevSnap.MCP.Token != "••••••••" {
+			body.Snapshot.MCP.Token = prevSnap.MCP.Token
+		}
+	}
+	// Create an automatic backup before persisting manual configuration edits.
+	if bName, bErr := s.createBackup(r.Context(), "config-edit", ""); bErr != nil {
+		log.Printf("pre-save backup failed: %v", bErr)
+	} else {
+		log.Printf("pre-save config backup created: %s", bName)
+	}
 	saved, err := s.store.SaveSnapshot(&body.Snapshot, body.ExpectedVersion, sess.Username, body.Note)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -1291,11 +1385,15 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request, sess sto
 		Time         string         `json:"time"`
 		PayloadBytes int64          `json:"payload_bytes"`
 		RequestType  string         `json:"request_type"`
-		BusyGroups   []string       `json:"busy_groups"`
-		OnFailure    bool           `json:"on_failure"`
-		HasMedia     bool           `json:"has_media"`
-		HasTools     bool           `json:"has_tools"`
-		ClientParams map[string]any `json:"client_params"`
+		BusyGroups     []string           `json:"busy_groups"`
+		OnFailure      bool               `json:"on_failure"`
+		FailedGroup    string             `json:"failed_group"`
+		FailedEndpoint string             `json:"failed_endpoint"`
+		FailedModel    string             `json:"failed_model"`
+		ModelSpendUSD  map[string]float64 `json:"model_spend_usd"`
+		HasMedia       bool               `json:"has_media"`
+		HasTools       bool               `json:"has_tools"`
+		ClientParams   map[string]any     `json:"client_params"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
@@ -1324,16 +1422,31 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request, sess sto
 		}
 	}
 	snap := s.snap.Load()
+	spendMap := s.cachedModelSpendUSD(snap)
+	if len(body.ModelSpendUSD) > 0 {
+		merged := map[string]float64{}
+		for k, v := range spendMap {
+			merged[k] = v
+		}
+		for k, v := range body.ModelSpendUSD {
+			merged[k] = v
+		}
+		spendMap = merged
+	}
 	dec, err := router.Plan(snap, s.adm, s.tel, router.RequestFacts{
-		Model:        body.Model,
-		AppName:      body.AppName,
-		Now:          simNow,
-		PayloadBytes: body.PayloadBytes,
-		RequestType:  reqType,
-		BusyGroups:   busyMap,
-		OnFailure:    body.OnFailure,
-		HasMedia:     hasMedia,
-		HasTools:     hasTools,
+		Model:         body.Model,
+		AppName:       body.AppName,
+		Now:           simNow,
+		PayloadBytes:  body.PayloadBytes,
+		RequestType:   reqType,
+		BusyGroups:     busyMap,
+		ModelSpendUSD:  spendMap,
+		OnFailure:      body.OnFailure || body.FailedGroup != "" || body.FailedEndpoint != "" || body.FailedModel != "",
+		FailedGroup:    strings.TrimSpace(body.FailedGroup),
+		FailedEndpoint: strings.TrimSpace(body.FailedEndpoint),
+		FailedModel:    strings.TrimSpace(body.FailedModel),
+		HasMedia:       hasMedia,
+		HasTools:      hasTools,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1513,17 +1626,12 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request, sess st
 }
 
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request, sess store.Session) {
-	dir := s.snap.Load().Storage.BackupDir
-	if dir == "" {
-		dir = filepath.Join(filepath.Dir(s.store.Path()), "backups")
-	}
-	dest := filepath.Join(dir, fmt.Sprintf("routellm-%s.db", time.Now().UTC().Format("20060102-150405")))
-	if err := s.store.Backup(r.Context(), dest); err != nil {
+	name, err := s.createBackup(r.Context(), "manual", sess.Username)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	s.store.AddAudit(sess.Username, "storage.backup", "backup", dest, "Created online SQLite backup", nil)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": dest})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "path": filepath.Join(s.backupDir(), name)})
 }
 
 func (s *Server) handleSetMockTelemetry(w http.ResponseWriter, r *http.Request, sess store.Session) {

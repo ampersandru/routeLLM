@@ -128,6 +128,7 @@ type Handler struct {
 	OnCircuitOpen func(groupID, endpointID, reason string)
 	OnVRAMBlock   func(endpointID, reason string)
 	OnTokenUsage  func(appID string, totalTokens int64)
+	GetModelSpend func(snap *config.Snapshot) map[string]float64
 
 	mu     sync.RWMutex
 	active map[string]activeEntry
@@ -277,13 +278,18 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request, 
 	}
 	stream, _ := clientBody["stream"].(bool)
 
+	var spendMap map[string]float64
+	if h.GetModelSpend != nil {
+		spendMap = h.GetModelSpend(snap)
+	}
 	facts := router.RequestFacts{
-		Model:        publicModel,
-		AppName:      ident.AppName,
-		PayloadBytes: int64(len(rawBody)),
-		HasMedia:     router.HasMedia(clientBody["messages"]),
-		HasTools:     router.HasTools(clientBody),
-		AllowedSet:   makeAllowedSet(ident.AllowedModels),
+		Model:         publicModel,
+		AppName:       ident.AppName,
+		PayloadBytes:  int64(len(rawBody)),
+		ModelSpendUSD: spendMap,
+		HasMedia:      router.HasMedia(clientBody["messages"]),
+		HasTools:      router.HasTools(clientBody),
+		AllowedSet:    makeAllowedSet(ident.AllowedModels),
 	}
 
 	dec, err := router.Plan(snap, h.adm, h.tel, facts)

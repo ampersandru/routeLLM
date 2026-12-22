@@ -1,4 +1,4 @@
-import { api, setCSRF } from './api.ts';
+import { api, setCSRF, getCSRF } from './api.ts';
 import { sparklineSVG, slotHexGridSVG } from './charts.ts';
 
 type Tab = 'overview' | 'system' | 'requests' | 'stats' | 'apps' | 'endpoints' | 'aliases' | 'simulator' | 'settings' | 'audit';
@@ -30,6 +30,13 @@ export class RouteLLMApp {
   private refreshSec = Number(localStorage.getItem('routellm_refresh_sec')) || 5;
   private showRevoked = false;
   private selectedReq: any = null;
+  private lastLatestReqID = '';
+  private aiOpen = false;
+  private aiBusy = false;
+  private aiModel = localStorage.getItem('routellm_ai_model') || '';
+  private aiMessages: Array<{ role: 'user' | 'assistant'; content: string; tools?: string[]; backup?: string; steps?: Array<{ label: string; ok: boolean }> }> = [];
+  private aiLiveSteps: Array<{ label: string; status: 'run' | 'ok' | 'err' }> = [];
+  private aiAbort: AbortController | null = null;
   private selectedAliases: Set<string> = new Set();
   private detectedModels: Array<{ id: string; context_window?: number; max_output_tokens?: number }> = [];
   private reqLimit = Number(localStorage.getItem('routellm_req_limit')) || 50;
@@ -53,7 +60,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.10.0';
+  private appVersion = '1.11.3';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
@@ -283,7 +290,7 @@ export class RouteLLMApp {
             <div><span class="muted">Resolved:</span> <code>${esc(sr.resolved_alias || '—')}</code></div>
             <div><span class="muted">Endpoint:</span> <code>${esc(sr.endpoint_id || '—')}</code></div>
           </div>
-          <div class="row mono mb" style="gap:14px;font-size:11px;flex-wrap:wrap;padding:8px;border:1px solid var(--border);border-radius:6px;">
+          <div class="timing-strip mb">
             <span>queue=${sr.queue_ms ?? 0}ms</span>
             <span>connect=${sr.connect_ms ?? 0}ms</span>
             <span>prefill=${sr.prefill_ms ?? 0}ms</span>
@@ -292,15 +299,20 @@ export class RouteLLMApp {
             <span>usage=${esc(sr.usage_source || '—')}</span>
             <span>finish=${esc(sr.finish_reason || '—')}</span>
           </div>
-          <div class="sim-stage mb" style="margin:6px 0 12px 0;">
-            <div class="sim-step">1. Request<br><strong>${esc(sr.public_model || '—')}</strong></div>
-            <span class="rule-arrow"></span>
-            <div class="sim-step accent">2. Rules<br><strong>${esc(matchedRules.length ? matchedRules.join(', ') : 'Default tier')}</strong></div>
-            <span class="rule-arrow"></span>
-            <div class="sim-step ${sr.status_code >= 400 ? 'err' : 'ok'}">3. Routed To<br><strong>${esc(sr.resolved_alias || '—')}</strong></div>
-            <span class="rule-arrow"></span>
-            <div class="sim-step">4. Upstream<br><strong>${esc(sr.endpoint_id || '—')}</strong></div>
-          </div>
+          ${renderFlowChart({
+            app: sr.app_name || '—',
+            requested: sr.public_model || '—',
+            rules: matchedRules,
+            routedTo: sr.resolved_alias || '—',
+            endpoint: sr.endpoint_id || '—',
+            upstreamModel: sr.upstream_model || '—',
+            isError: (sr.status_code || 0) >= 400,
+            evaluations: decObj?.evaluations || [],
+            retryCount: sr.retry_count || 0,
+            staticCls: '',
+            marginStyle: 'margin:6px 0 12px 0;',
+            allRules: this.cachedSnap?.routing_rules || [],
+          })}
           <div class="mb" style="padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);">
             <div class="muted" style="font-size:10px;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:4px;">Rule Output</div>
             <div style="font-size:12px;"><strong>${esc(ruleSummary)}</strong>${decObj?.chosen_group ? ` <span class="pill">group: ${esc(decObj.chosen_group)}</span>` : ''}${decObj?.pinned ? ` <span class="pill accent">pinned</span>` : ''}</div>
@@ -314,7 +326,42 @@ export class RouteLLMApp {
       <footer class="statusbar">
         <span>routeLLM v${esc(this.appVersion)}</span>
         <span>${esc(statusText)}</span>
-      </footer>`;
+      </footer>
+      ${this.user?.role === 'admin' ? (() => {
+        const aiSnap = this.cachedSnap || {};
+        const aiModels: string[] = Array.from(new Set([
+          ...(aiSnap.virtual_models || []).filter((v: any) => v.enabled !== false).map((v: any) => v.name),
+          ...(aiSnap.aliases || []).filter((a: any) => a.enabled !== false).map((a: any) => a.name),
+        ]));
+        if (!this.aiModel && aiModels.length) this.aiModel = aiModels[0];
+        const sparkleSVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 4.5c.8 4 2.5 5.7 6.5 6.5-4 .8-5.7 2.5-6.5 6.5-.8-4-2.5-5.7-6.5-6.5 4-.8 5.7-2.5 6.5-6.5Z"/>
+          <path d="M18.5 3v3M17 4.5h3M5.5 16.5v3M4 18h3"/>
+        </svg>`;
+        const popupHTML = this.aiOpen ? `<div class="ai-popup" id="ai-popup">
+          <div class="ai-popup-head">
+            <div class="row" style="gap:6px;flex:1;min-width:0;">
+              <strong style="white-space:nowrap;">routeLLM AI</strong>
+              <select id="ai-model-sel" style="max-width:190px;padding:3px 6px;font-size:11px;">
+                ${aiModels.length ? aiModels.map((m) => `<option value="${esc(m)}" ${this.aiModel === m ? 'selected' : ''}>${esc(m)}</option>`).join('') : `<option value="">No models</option>`}
+              </select>
+            </div>
+            <div class="row" style="gap:4px;">
+              <button class="btn sm" type="button" id="ai-clear-btn" title="Clear chat">Clear</button>
+              <button class="btn sm" type="button" id="ai-close-btn" title="Minimize" aria-label="Minimize">−</button>
+            </div>
+          </div>
+          <div class="ai-popup-msgs" id="ai-msgs">
+            ${this.aiMessages.length ? this.aiMessages.map((m) => `<div class="ai-msg ${m.role}">${m.steps?.length ? `<div class="ai-steps" style="margin-bottom:6px;">${m.steps.map((s) => `<div class="ai-step-row ${s.ok ? 'ok' : 'err'}"><span>${s.ok ? '✓' : '✗'}</span><span>${esc(s.label)}</span></div>`).join('')}</div>` : ''}${m.role === 'assistant' ? renderMarkdown(m.content) : esc(m.content)}${(m.tools?.length || m.backup) ? `<div class="ai-msg-meta">${(m.tools || []).map((t) => `<span class="pill">${esc(t)}</span>`).join('')}${m.backup ? `<span class="pill ok">backup before edit: ${esc(m.backup)}</span>` : ''}</div>` : ''}</div>`).join('') : `<div class="muted" style="font-size:12px;">Ask anything about routeLLM stats, savings, health, GPUs, or request changes to aliases, rules, endpoints, models, groups, apps, or helpers. Mutating actions automatically create a backup <strong>before</strong> editing.<br><br>Runs internally as app <strong>routeLLM</strong> (no API key needed).</div>`}
+            ${this.aiBusy ? `<div class="ai-msg assistant" style="width:92%;"><div class="ai-steps">${this.aiLiveSteps.length ? this.aiLiveSteps.map((s) => `<div class="ai-step-row ${s.status === 'ok' ? 'ok' : s.status === 'err' ? 'err' : ''}">${s.status === 'run' ? '<span class="ai-spinner"></span>' : `<span>${s.status === 'ok' ? '✓' : '✗'}</span>`}<span>${esc(s.label)}</span></div>`).join('') : `<div class="ai-step-row"><span class="ai-spinner"></span><span>Starting…</span></div>`}</div></div>` : ''}
+          </div>
+          <form class="ai-popup-foot" id="ai-form">
+            <textarea id="ai-input" placeholder="Ask routeLLM AI…" ${this.aiBusy ? 'disabled' : ''}></textarea>
+            ${this.aiBusy ? `<button class="btn danger sm" type="button" id="ai-cancel-btn">Cancel</button>` : `<button class="btn primary sm" type="submit">Send</button>`}
+          </form>
+        </div>` : '';
+        return `${popupHTML}<button type="button" class="ai-fab" id="ai-fab" title="routeLLM AI Assistant">${sparkleSVG}</button>`;
+      })() : ''}`;
 
     this.bindChrome();
     this.bindTabHandlers();
@@ -372,6 +419,148 @@ export class RouteLLMApp {
       this.user = null;
       if (this.refreshTimer) window.clearInterval(this.refreshTimer);
       this.renderLogin();
+    });
+    this.root.querySelector('#ai-fab')?.addEventListener('click', async () => {
+      this.aiOpen = !this.aiOpen;
+      if (this.aiOpen && !this.cachedSnap) {
+        try { this.cachedSnap = await api('/api/v1/config'); } catch {}
+      }
+      await this.render();
+      if (this.aiOpen) {
+        const msgs = this.root.querySelector('#ai-msgs');
+        if (msgs) msgs.scrollTop = msgs.scrollHeight;
+        (this.root.querySelector('#ai-input') as HTMLTextAreaElement | null)?.focus();
+      }
+    });
+    this.root.querySelector('#ai-close-btn')?.addEventListener('click', () => { this.aiOpen = false; void this.render(); });
+    this.root.querySelector('#ai-clear-btn')?.addEventListener('click', () => {
+      if (this.aiAbort) { this.aiAbort.abort(); this.aiAbort = null; }
+      this.aiBusy = false;
+      this.aiLiveSteps = [];
+      this.aiMessages = [];
+      void this.render();
+    });
+    this.root.querySelector('#ai-cancel-btn')?.addEventListener('click', () => {
+      if (this.aiAbort) { this.aiAbort.abort(); this.aiAbort = null; }
+    });
+    this.root.querySelector('#ai-model-sel')?.addEventListener('change', (e) => {
+      this.aiModel = (e.target as HTMLSelectElement).value;
+      localStorage.setItem('routellm_ai_model', this.aiModel);
+    });
+    this.root.querySelector('#ai-input')?.addEventListener('keydown', (e) => {
+      const ke = e as KeyboardEvent;
+      if (ke.key === 'Enter' && !ke.shiftKey) {
+        ke.preventDefault();
+        (this.root.querySelector('#ai-form') as HTMLFormElement | null)?.requestSubmit();
+      }
+    });
+    this.root.querySelector('#ai-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (this.aiBusy) return;
+      const inputEl = this.root.querySelector('#ai-input') as HTMLTextAreaElement | null;
+      const text = (inputEl?.value || '').trim();
+      const model = (this.root.querySelector('#ai-model-sel') as HTMLSelectElement | null)?.value || this.aiModel;
+      if (!text) return;
+      if (!model) { this.notify('Select a model or alias for routeLLM AI.', true); return; }
+      this.aiModel = model;
+      localStorage.setItem('routellm_ai_model', model);
+      this.aiMessages.push({ role: 'user', content: text });
+      this.aiBusy = true;
+      this.aiLiveSteps = [{ label: 'Sending request…', status: 'run' }];
+      const ctrl = new AbortController();
+      this.aiAbort = ctrl;
+      await this.render();
+      const scrollMsgs = () => {
+        const msgsEl = this.root.querySelector('#ai-msgs');
+        if (msgsEl) msgsEl.scrollTop = msgsEl.scrollHeight;
+      };
+      scrollMsgs();
+      const finishedSteps: Array<{ label: string; ok: boolean }> = [];
+      let backupCreated = '';
+      try {
+        const csrf = getCSRF();
+        const resp = await fetch('/api/v1/chat', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+          },
+          body: JSON.stringify({
+            model,
+            messages: this.aiMessages.map((m) => ({ role: m.role, content: m.content })),
+          }),
+          signal: ctrl.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          const errText = await resp.text();
+          throw new Error(errText || `HTTP ${resp.status}`);
+        }
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        let gotDone = false;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let idx: number;
+          while ((idx = buf.indexOf('\n\n')) >= 0) {
+            const chunk = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            let evtName = 'message';
+            let dataLine = '';
+            for (const line of chunk.split('\n')) {
+              if (line.startsWith('event:')) evtName = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+            }
+            if (!dataLine) continue;
+            const payload = JSON.parse(dataLine);
+            if (evtName === 'step') {
+              if (payload.kind === 'thinking' || payload.kind === 'tool_start' || payload.kind === 'backup_start') {
+                this.aiLiveSteps = this.aiLiveSteps.map((s) => s.status === 'run' ? { ...s, status: 'ok' } : s);
+                this.aiLiveSteps.push({ label: payload.label || 'Working…', status: 'run' });
+              } else if (payload.kind === 'tool_done' || payload.kind === 'backup_done') {
+                this.aiLiveSteps = this.aiLiveSteps.map((s) => s.status === 'run' ? { label: payload.label || s.label, status: payload.ok === false ? 'err' : 'ok' } : s);
+                finishedSteps.push({ label: payload.label || payload.name || 'done', ok: payload.ok !== false });
+                if (payload.kind === 'backup_done' && payload.name) backupCreated = payload.name;
+              }
+              await this.render();
+              scrollMsgs();
+            } else if (evtName === 'done') {
+              gotDone = true;
+              this.aiMessages.push({
+                role: 'assistant',
+                content: payload.reply || '(empty response)',
+                tools: payload.tool_calls || [],
+                backup: payload.backup_created || backupCreated,
+                steps: finishedSteps,
+              });
+              if (payload.backup_created || backupCreated) {
+                this.cachedSnap = await api('/api/v1/config').catch(() => this.cachedSnap);
+              }
+            } else if (evtName === 'error') {
+              throw new Error(payload.error || 'chat error');
+            }
+          }
+        }
+        if (!gotDone && !ctrl.signal.aborted) {
+          this.aiMessages.push({ role: 'assistant', content: '(stream ended unexpectedly)', steps: finishedSteps });
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          this.aiMessages.push({ role: 'assistant', content: 'Cancelled.', steps: finishedSteps });
+        } else {
+          this.aiMessages.push({ role: 'assistant', content: `Error: ${err.message || err}`, steps: finishedSteps });
+        }
+      } finally {
+        this.aiBusy = false;
+        this.aiAbort = null;
+        this.aiLiveSteps = [];
+        await this.render();
+        scrollMsgs();
+        (this.root.querySelector('#ai-input') as HTMLTextAreaElement | null)?.focus();
+      }
     });
   }
 
@@ -478,6 +667,50 @@ export class RouteLLMApp {
             <div class="hero-sub">group=${esc(g.id)} · queued=${g.queued}/${g.max_queue} · failures=${g.consecutive_failures}</div>
           </div>`).join('')}
       </div>
+
+      ${rec.length ? (() => {
+        const lr = rec[0];
+        const isNewLatest = lr.id && lr.id !== this.lastLatestReqID;
+        if (lr.id) this.lastLatestReqID = lr.id;
+        const stCls = isNewLatest ? '' : ' static';
+        let decObj: any = null;
+        try { decObj = lr.route_reason_json ? JSON.parse(lr.route_reason_json) : null; } catch {}
+        const matchedRules: string[] = Array.isArray(decObj?.matched_rules) ? decObj.matched_rules : [];
+        return `<div class="card mt">
+          <div class="card-title"><span>Latest Request</span><span class="pill ${lr.status_code >= 500 ? 'err' : lr.status_code >= 400 ? 'warn' : 'ok'}">${lr.status_code || lr.state}</span></div>
+          <div class="grid-3 mb" style="gap:8px;font-size:12px;">
+            <div><span class="muted">App:</span> <strong>${esc(lr.app_name || '—')}</strong></div>
+            <div><span class="muted">Status:</span> <span class="pill ${lr.status_code >= 500 ? 'err' : lr.status_code >= 400 ? 'warn' : 'ok'}">${lr.status_code || lr.state}</span></div>
+            <div><span class="muted">Time:</span> ${esc(shortDate(lr.started_at))} ${esc(shortTime(lr.started_at))}</div>
+            <div><span class="muted">Requested:</span> <strong>${esc(lr.public_model || '—')}</strong></div>
+            <div><span class="muted">Resolved:</span> <strong>${esc(lr.resolved_alias || '—')}</strong></div>
+            <div><span class="muted">Endpoint:</span> <strong>${esc(lr.endpoint_id || '—')}</strong></div>
+          </div>
+          <div class="timing-strip mb">
+            <span>queue=${lr.queue_ms ?? 0}ms</span>
+            <span>connect=${lr.connect_ms ?? 0}ms</span>
+            <span>prefill=${lr.prefill_ms ?? 0}ms</span>
+            <span>decode=${lr.decode_ms ?? 0}ms</span>
+            <span>total=${lr.total_ms ?? 0}ms</span>
+            <span>usage=${esc(lr.usage_source || '—')}</span>
+            <span>finish=${esc(lr.finish_reason || '—')}</span>
+          </div>
+          ${renderFlowChart({
+            app: lr.app_name || '—',
+            requested: lr.public_model || '—',
+            rules: matchedRules,
+            routedTo: lr.resolved_alias || '—',
+            endpoint: lr.endpoint_id || '—',
+            upstreamModel: lr.upstream_model || '—',
+            isError: (lr.status_code || 0) >= 400,
+            evaluations: decObj?.evaluations || [],
+            retryCount: lr.retry_count || 0,
+            staticCls: stCls,
+            marginStyle: 'margin:6px 0 0 0;',
+            allRules: this.cachedSnap?.routing_rules || [],
+          })}
+        </div>`;
+      })() : ''}
 
       <div class="card mt">
         <div class="space-between mb">
@@ -852,8 +1085,8 @@ export class RouteLLMApp {
             <span class="muted">API Savings (per-model)</span><strong class="mono" style="color:var(--green)">${esc(cur)}${sav.toFixed(2)}</strong>
           </div>
           ${[...(st.savings_by_endpoint || [])].sort((a: any, b: any) => (b.savings_usd || 0) - (a.savings_usd || 0)).map((ep: any) => `
-          <div class="space-between" style="font-size:11px;margin-top:2px;padding-left:10px;">
-            <span class="muted">↳ ${esc(ep.key)} (${fmtTok((ep.input_tokens || 0) + (ep.output_tokens || 0))} tok)</span><span class="mono">${esc(cur)}${Number(ep.savings_usd || 0).toFixed(3)}</span>
+          <div class="space-between" style="font-size:11px;margin-top:2px;padding-left:10px;gap:8px;">
+            <span class="muted">↳ ${esc(ep.key)} (${fmtTok((ep.input_tokens || 0) + (ep.output_tokens || 0))} tok · ${esc(cur)}${Number(ep.price_in_per_mtok || 0).toFixed(2)}/${esc(cur)}${Number(ep.price_out_per_mtok || 0).toFixed(2)}/1M)</span><span class="mono">${esc(cur)}${Number(ep.savings_usd || 0).toFixed(3)}</span>
           </div>`).join('')}
           <div class="space-between" style="font-size:13px;margin-top:6px;">
             <span class="muted">Electricity (${kwh.toFixed(3)} kWh)</span><strong class="mono" style="color:var(--yellow)">${esc(cur)}${elec.toFixed(2)}</strong>
@@ -1117,6 +1350,9 @@ export class RouteLLMApp {
           <div class="field"><label>Max Output Tokens</label><input id="mod-out" type="number" required value="${m.max_output_tokens ?? 32768}" /></div>
           <div class="field"><label>Price In ($/1M tokens)</label><input id="mod-pin" type="number" step="0.01" value="${m.price_in_per_mtok ?? 0}" /></div>
           <div class="field"><label>Price Out ($/1M tokens)</label><input id="mod-pout" type="number" step="0.01" value="${m.price_out_per_mtok ?? 0}" /></div>
+          <div class="field" style="justify-content:center;"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="mod-bc-en" type="checkbox" ${m.billing_cycle_enabled ? 'checked' : ''} /> Enable Billing Cycle (cloud models)</label></div>
+          <div class="field mod-bc-field" style="${m.billing_cycle_enabled ? '' : 'display:none;'}"><label>Billing Reset Date (optional)</label><input id="mod-bdate" type="date" value="${esc(m.billing_reset_date || '')}" /></div>
+          <div class="field mod-bc-field" style="${m.billing_cycle_enabled ? '' : 'display:none;'}"><label>Billing Cycle Day (1–31)</label><input id="mod-bday" type="number" min="0" max="31" value="${m.billing_cycle_day ?? 1}" /></div>
           <div class="space-between" style="grid-column:1 / -1;gap:12px;flex-wrap:wrap;">
             <div class="row" style="gap:10px;flex-wrap:wrap;">
               <button class="btn sm" type="button" id="mod-detect-btn">Detect Models</button>
@@ -1135,18 +1371,20 @@ export class RouteLLMApp {
         return `${em && em._isNew ? `<div class="card mb"><div class="card-title"><span>Add Model</span></div>${buildModForm(em)}</div>` : ''}
       <div class="card">
         <div class="table-wrap"><table>
-          <thead><tr><th>ID</th><th>Endpoint</th><th>Upstream Model</th><th>Context</th><th>Max Out</th><th>$/1M In / Out</th><th>Capabilities</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
+          <thead><tr><th>ID</th><th>Endpoint</th><th>Upstream Model</th><th>Context</th><th>Max Out</th><th>$/1M In / Out</th><th>Billing</th><th>Capabilities</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
           <tbody>${mods.map((m: any) => {
             const c = m.capabilities || {};
             const caps = ['text', 'vision', 'tools', 'reasoning', 'structured_output'].filter((k) => c[k]).map((k) => k === 'structured_output' ? 'json' : k).join(', ');
+            const billingLbl = m.billing_cycle_enabled ? (m.billing_reset_date ? `From ${esc(m.billing_reset_date)}` : `Day ${m.billing_cycle_day || 1}`) : '—';
             const isEd = em && !em._isNew && em.id === m.id;
             return `<tr>
               <td><strong>${esc(m.id)}</strong></td><td>${esc(m.endpoint_id)}</td><td>${esc(m.upstream_model)}</td>
               <td>${(m.context_window || 0).toLocaleString()}</td><td>${(m.max_output_tokens || 0).toLocaleString()}</td>
               <td>$${(m.price_in_per_mtok ?? 0).toFixed(2)} / $${(m.price_out_per_mtok ?? 0).toFixed(2)}</td>
+              <td>${billingLbl}</td>
               <td>${esc(caps || '—')}</td>
               ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-mod="${esc(m.id)}">Edit</button> <button class="btn sm danger" data-del-mod="${esc(m.id)}">Delete</button></div></td>` : ''}
-            </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 8 : 7}">${buildModForm(em)}</td></tr>` : ''}`;
+            </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 9 : 8}">${buildModForm(em)}</td></tr>` : ''}`;
           }).join('')}</tbody>
         </table></div>
       </div>`;
@@ -1400,6 +1638,13 @@ export class RouteLLMApp {
           body = `<strong>Group is busy</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value">${groupIds.map((g) => `<option value="${esc(g)}" ${b.value === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>`;
         } else if (b.type === 'on_failure') {
           body = `<strong>On failure / 503</strong> <span class="pill warn">triggers during failover</span>`;
+        } else if (b.type === 'cost_threshold') {
+          const allModels: any[] = this.cachedSnap?.models || [];
+          const mOpts = allModels.map((m) => {
+            const lbl = m.upstream_model ? `${m.id} (${m.upstream_model})` : m.id;
+            return `<option value="${esc(m.id)}" ${b.model === m.id ? 'selected' : ''}>${esc(lbl)}</option>`;
+          }).join('');
+          body = `<strong>Total cost ≥</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="model"><option value="">Select model...</option>${mOpts}</select> <span class="muted">$</span> <input type="number" min="0" step="0.01" data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value" value="${b.value ?? 10}" style="width:90px;" /> <span class="muted" style="font-size:11px;">during billing cycle</span>`;
         } else if (b.type === 'route_alias') {
           body = `<strong>Route to Alias</strong> <select data-rb-kind="${kind}" data-rb-idx="${i}" data-rb-key="value">${aliasNames.map((n) => `<option value="${esc(n)}" ${b.value === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
         } else if (b.type === 'route_group') {
@@ -1416,12 +1661,14 @@ export class RouteLLMApp {
           ['request_type', 'Request type', 'Trigger on chat, image, tools, embed, rerank, or decision'],
           ['group_busy', 'Group busy', 'Trigger when a concurrency group is full'],
           ['on_failure', 'On failure / 503', 'Trigger during upstream error or circuit-open failover'],
+          ['cost_threshold', 'Total cost (billing cycle)', 'Trigger when a model hits a USD spend threshold in its billing cycle'],
         ] : this.rulePicker === 'condition' ? [
           ['app', 'App equals', 'Only match a specific app'],
           ['model', 'Model prefix', 'Only match a model prefix'],
           ['request_type', 'Request type', 'Match chat, image, tools, embed, rerank, or decision'],
           ['group_busy', 'Group busy', 'Only match when a group is busy'],
           ['on_failure', 'On failure / 503', 'Only match during upstream failure or failover'],
+          ['cost_threshold', 'Total cost (billing cycle)', 'Only match when a model reaches a USD spend threshold'],
           ['time', 'Time window', 'Between start and end HH:MM'],
           ['days', 'Days', 'Weekdays, weekends, or specific days'],
           ['bytes', 'Min payload bytes', 'Payload size threshold'],
@@ -1476,6 +1723,7 @@ export class RouteLLMApp {
       if (r.match_request_type) conds.push(`Type = ${r.match_request_type}`);
       if (r.match_group_busy) conds.push(`${r.match_group_busy} busy`);
       if (r.match_on_failure) conds.push('on failure/503');
+      if (r.match_cost_model && r.match_cost_usd > 0) conds.push(`Cost(${r.match_cost_model}) ≥ $${Number(r.match_cost_usd).toFixed(2)}`);
       if (r.time_from && r.time_to) conds.push(`${r.time_from}–${r.time_to}`);
       if (r.days) conds.push(r.days);
       if (r.min_bytes > 0) conds.push(`>= ${r.min_bytes.toLocaleString()} B`);
@@ -1491,16 +1739,20 @@ export class RouteLLMApp {
     };
 
     const simDec = this.simResult?.decision;
-    const simAnimHTML = simDec ? `
-      <div class="sim-stage">
-        <div class="sim-step">1. Request<br><strong>${esc(simDec.public_model)}</strong></div>
-        <span class="rule-arrow"></span>
-        <div class="sim-step accent">2. Rules Matched<br><strong>${simDec.matched_rules?.length ? esc(simDec.matched_rules.join(', ')) : 'Default tier'}</strong></div>
-        <span class="rule-arrow"></span>
-        <div class="sim-step ok">3. Routed To<br><strong>${esc(simDec.chosen_alias)} (${esc(simDec.chosen_group)})</strong></div>
-        <span class="rule-arrow"></span>
-        <div class="sim-step">4. Upstream<br><strong>${esc(simDec.upstream_model)}</strong></div>
-      </div>` : '';
+    const simAnimHTML = simDec ? renderFlowChart({
+      app: this.simDraft?.app_name || 'Any app',
+      requested: simDec.public_model,
+      rules: simDec.matched_rules || [],
+      routedTo: `${simDec.chosen_alias || '—'} (${simDec.chosen_group || '—'})`,
+      endpoint: simDec.chosen_endpoint || '—',
+      upstreamModel: simDec.upstream_model || '—',
+      isError: false,
+      evaluations: simDec.evaluations || [],
+      retryCount: this.simDraft?.on_failure ? 1 : 0,
+      staticCls: '',
+      marginStyle: 'margin:10px 0;',
+      allRules: rules,
+    }) : '';
 
     return `
       <div class="card mb">
@@ -1517,7 +1769,26 @@ export class RouteLLMApp {
           <div class="row" style="grid-column:1 / -1;gap:12px;flex-wrap:wrap;align-items:center;">
             <span class="muted" style="font-size:11px;">Simulate Busy Groups:</span>
             ${groupIds.map((g) => `<label style="font-size:12px;"><input type="checkbox" data-sim-busy="${esc(g)}" ${(this.simDraft?.busy_groups || []).includes(g) ? 'checked' : ''} /> ${esc(g)}</label>`).join('') || '<span class="muted">none</span>'}
-            <label style="font-size:12px;margin-left:8px;"><input type="checkbox" id="sim-failure" ${this.simDraft?.on_failure ? 'checked' : ''} /> Simulate Failure / 503</label>
+            <div class="row" style="gap:6px;margin-left:8px;align-items:center;">
+              <label style="font-size:12px;"><input type="checkbox" id="sim-failure" ${this.simDraft?.on_failure ? 'checked' : ''} /> Simulate Failure / 503</label>
+              <select id="sim-fail-scope" style="${this.simDraft?.on_failure ? '' : 'display:none;'}">
+                <option value="any" ${(this.simDraft?.failed_scope || 'any') === 'any' ? 'selected' : ''}>Any</option>
+                <option value="group" ${this.simDraft?.failed_scope === 'group' ? 'selected' : ''}>Group</option>
+                <option value="endpoint" ${this.simDraft?.failed_scope === 'endpoint' ? 'selected' : ''}>Endpoint</option>
+                <option value="model" ${this.simDraft?.failed_scope === 'model' ? 'selected' : ''}>Model / Alias</option>
+              </select>
+              <select id="sim-fail-target" style="${this.simDraft?.on_failure && this.simDraft?.failed_scope && this.simDraft?.failed_scope !== 'any' ? '' : 'display:none;'}">
+                ${(this.simDraft?.failed_scope === 'group' ? groupIds
+                  : this.simDraft?.failed_scope === 'endpoint' ? (this.cachedSnap?.endpoints || []).map((e: any) => e.id)
+                  : this.simDraft?.failed_scope === 'model' ? Array.from(new Set([...(this.cachedSnap?.models || []).map((m: any) => m.id), ...aliasNames]))
+                  : []).map((v: string) => `<option value="${esc(v)}" ${this.simDraft?.failed_target === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="row" style="gap:6px;margin-left:8px;align-items:center;">
+              <label style="font-size:12px;"><input type="checkbox" id="sim-cost-en" ${this.simDraft?.sim_cost_enabled ? 'checked' : ''} /> Simulate Spend</label>
+              <select id="sim-cost-model" style="${this.simDraft?.sim_cost_enabled ? '' : 'display:none;'}">${(this.cachedSnap?.models || []).map((m: any) => `<option value="${esc(m.id)}" ${this.simDraft?.sim_cost_model === m.id ? 'selected' : ''}>${esc(m.id)}</option>`).join('')}</select>
+              <span id="sim-cost-wrap" style="${this.simDraft?.sim_cost_enabled ? 'display:inline-flex;align-items:center;gap:4px;' : 'display:none;'}">$ <input id="sim-cost-usd" type="number" step="0.01" min="0" value="${this.simDraft?.sim_cost_usd ?? ''}" placeholder="10.00" style="width:76px;" /></span>
+            </div>
             <button class="btn primary sm" type="submit" style="margin-left:auto;">Simulate</button>
           </div>
         </form>
@@ -1552,10 +1823,13 @@ export class RouteLLMApp {
   }
 
   private async viewSettings(): Promise<string> {
-    const [snap, hlpRes] = await Promise.all([
+    const [snap, hlpRes, bkpRes] = await Promise.all([
       api('/api/v1/config'),
       api('/api/v1/helpers').catch(() => ({ items: [] })),
+      api('/api/v1/backups').catch(() => ({ dir: '', items: [] })),
     ]);
+    const backupItems: any[] = bkpRes.items || [];
+    const backupDir: string = bkpRes.dir || '';
     const helperItems: any[] = hlpRes.items || [];
     const hlpMap: Record<string, any> = {};
     for (const hi of helperItems) hlpMap[hi.id] = hi;
@@ -1761,9 +2035,50 @@ export class RouteLLMApp {
         </table></div>`,
       },
       {
+        key: 'backups',
+        title: 'Backups',
+        summary: `${backupItems.length} backup(s) · Auto-backup ${sto.auto_backup_enabled ? (sto.auto_backup_schedule || 'daily') : 'off'}${sto.backup_keep_count ? ` · keep ${sto.backup_keep_count}` : ''}`,
+        body: () => `
+        <div class="space-between mb">
+          <div><strong>Server Backups</strong> <span class="muted mono" style="font-size:11px;">${esc(backupDir)}</span></div>
+          <div class="row">
+            <button class="btn primary sm" type="button" id="backup-btn">Create Backup</button>
+            <a class="btn sm" href="/api/v1/config/export" target="_blank">Export Config</a>
+          </div>
+        </div>
+        <form id="backup-cfg-form" class="row mb" style="gap:12px;flex-wrap:wrap;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);">
+          <label><input id="bk-auto-en" type="checkbox" ${sto.auto_backup_enabled ? 'checked' : ''} /> Auto-backup</label>
+          <label class="muted">Schedule: <select id="bk-sched">
+            <option value="hourly" ${(sto.auto_backup_schedule || 'daily') === 'hourly' ? 'selected' : ''}>Hourly</option>
+            <option value="daily" ${(sto.auto_backup_schedule || 'daily') === 'daily' ? 'selected' : ''}>Daily</option>
+            <option value="weekly" ${(sto.auto_backup_schedule || 'daily') === 'weekly' ? 'selected' : ''}>Weekly</option>
+          </select></label>
+          <label class="muted">Time: <input id="bk-time" type="time" value="${esc(sto.auto_backup_time || '03:00')}" /></label>
+          <label class="muted">Keep max: <input id="bk-keep" type="number" min="0" max="500" value="${sto.backup_keep_count ?? 20}" style="width:72px;" /> <span style="font-size:10px;">(0 = all)</span></label>
+          <button class="btn primary sm" type="submit">Save Backup Policy</button>
+        </form>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Filename</th><th>Type</th><th>Size</th><th>Created</th><th>Actions</th></tr></thead>
+          <tbody>${backupItems.length ? backupItems.map((b: any) => {
+            const mb = b.size_bytes >= 1048576 ? `${(b.size_bytes / 1048576).toFixed(2)} MB` : `${Math.round((b.size_bytes || 0) / 1024)} KB`;
+            const kindCls = b.kind === 'auto' ? 'ok' : b.kind === 'ai' ? 'accent' : b.kind === 'config-edit' ? 'warn' : '';
+            return `<tr>
+              <td class="mono">${esc(b.name)}</td>
+              <td><span class="pill ${kindCls}">${esc(b.kind || 'legacy')}</span></td>
+              <td class="mono">${mb}</td>
+              <td>${esc(shortDate(b.modified_at))} ${esc(shortTime(b.modified_at))}</td>
+              <td><div class="row">
+                <button class="btn sm" type="button" data-restore-backup="${esc(b.name)}">Restore</button>
+                <button class="btn sm danger" type="button" data-del-backup="${esc(b.name)}">Delete</button>
+              </div></td>
+            </tr>`;
+          }).join('') : `<tr><td colspan="5" class="muted">No backups found yet. Click <strong>Create Backup</strong> to save one.</td></tr>`}</tbody>
+        </table></div>`,
+      },
+      {
         key: 'config',
         title: 'Configuration',
-        summary: `Snapshot v${snap.version} · Raw JSON editor`,
+        summary: `Snapshot v${snap.version} · Raw JSON editor (auto-backs up on save)`,
         body: () => `
         <div class="space-between mb">
           <strong>Configuration Snapshot (v${snap.version})</strong>
@@ -1778,16 +2093,7 @@ export class RouteLLMApp {
 
     return `
       <div class="card mb">
-        <div class="space-between">
-          <div><strong>routeLLM v${esc(this.appVersion)}</strong><div class="muted">Online consistent backup using SQLite VACUUM INTO (includes WAL state).</div></div>
-          <div class="row">
-            <button class="btn sm" id="backup-btn">Create Online Backup</button>
-            <a class="btn sm" href="/api/v1/config/export" target="_blank">Export Config JSON</a>
-          </div>
-        </div>
-      </div>
-      <div class="card mb">
-        <div class="card-title"><span>System & Overview Refresh Rate</span><span class="pill">${snap.power?.refresh_interval_sec || this.refreshSec}s</span></div>
+        <div class="card-title"><span>System & Overview Refresh Rate</span><span class="pill">v${esc(this.appVersion)} · ${snap.power?.refresh_interval_sec || this.refreshSec}s</span></div>
         <form id="refresh-form" class="row">
           <label class="muted">Auto-refresh interval (seconds, 1–300): <input id="set-refresh" type="number" min="1" max="300" value="${snap.power?.refresh_interval_sec || this.refreshSec}" style="width:90px;" /></label>
           <button class="btn primary sm" type="submit">Save Refresh Rate</button>
@@ -2476,6 +2782,7 @@ export class RouteLLMApp {
         if (found.match_request_type) conds.push({ type: 'request_type', value: found.match_request_type });
         if (found.match_group_busy) conds.push({ type: 'group_busy', value: found.match_group_busy });
         if (found.match_on_failure) conds.push({ type: 'on_failure', value: 'true' });
+        if (found.match_cost_model && found.match_cost_usd > 0) conds.push({ type: 'cost_threshold', model: found.match_cost_model, value: found.match_cost_usd });
         if (found.time_from && found.time_to) conds.push({ type: 'time', from: found.time_from, to: found.time_to });
         if (found.days) conds.push({ type: 'days', value: found.days });
         if (found.min_bytes > 0) conds.push({ type: 'bytes', value: found.min_bytes });
@@ -2517,6 +2824,7 @@ export class RouteLLMApp {
         else if (type === 'days') blk.value = 'weekdays';
         else if (type === 'request_type') blk.value = 'chat';
         else if (type === 'bytes') blk.value = 65536;
+        else if (type === 'cost_threshold') { blk.model = (this.cachedSnap?.models?.[0]?.id) || ''; blk.value = 10; }
         else blk.value = '';
         if (kind === 'trigger') (this.editingRule._triggers ||= []).push(blk);
         else if (kind === 'condition') (this.editingRule._conds ||= []).push(blk);
@@ -2592,6 +2900,8 @@ export class RouteLLMApp {
         match_request_type: '',
         match_group_busy: '',
         match_on_failure: false,
+        match_cost_model: '',
+        match_cost_usd: 0,
         days: '',
         time_from: '',
         time_to: '',
@@ -2606,6 +2916,7 @@ export class RouteLLMApp {
         if (b.type === 'request_type' && b.value) item.match_request_type = b.value;
         if (b.type === 'group_busy' && b.value) item.match_group_busy = b.value;
         if (b.type === 'on_failure') item.match_on_failure = true;
+        if (b.type === 'cost_threshold' && b.model && Number(b.value) > 0) { item.match_cost_model = b.model; item.match_cost_usd = Number(b.value); }
         if (b.type === 'time') { item.time_from = b.from || ''; item.time_to = b.to || ''; }
         if (b.type === 'days' && b.value) item.days = b.value;
         if (b.type === 'bytes' && b.value) item.min_bytes = Number(b.value) || 0;
@@ -2978,11 +3289,45 @@ export class RouteLLMApp {
         void this.render();
       });
     });
+    this.root.querySelector('#sim-failure')?.addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked;
+      const scopeEl = this.root.querySelector('#sim-fail-scope') as HTMLSelectElement | null;
+      const targetEl = this.root.querySelector('#sim-fail-target') as HTMLSelectElement | null;
+      if (scopeEl) scopeEl.style.display = checked ? '' : 'none';
+      if (targetEl) targetEl.style.display = checked && scopeEl && scopeEl.value !== 'any' ? '' : 'none';
+    });
+    this.root.querySelector('#sim-fail-scope')?.addEventListener('change', (e) => {
+      const scope = (e.target as HTMLSelectElement).value;
+      const targetEl = this.root.querySelector('#sim-fail-target') as HTMLSelectElement | null;
+      if (!targetEl) return;
+      if (scope === 'any') { targetEl.style.display = 'none'; targetEl.innerHTML = ''; return; }
+      const snap = this.cachedSnap || {};
+      const opts: string[] = scope === 'group' ? (snap.groups || []).map((g: any) => g.id)
+        : scope === 'endpoint' ? (snap.endpoints || []).map((ep: any) => ep.id)
+        : Array.from(new Set([...(snap.models || []).map((m: any) => m.id), ...(snap.aliases || []).map((a: any) => a.name)]));
+      targetEl.innerHTML = opts.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+      targetEl.style.display = '';
+    });
+    this.root.querySelector('#sim-cost-en')?.addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked;
+      const mEl = this.root.querySelector('#sim-cost-model') as HTMLElement | null;
+      const wEl = this.root.querySelector('#sim-cost-wrap') as HTMLElement | null;
+      if (mEl) mEl.style.display = checked ? '' : 'none';
+      if (wEl) wEl.style.display = checked ? 'inline-flex' : 'none';
+    });
     this.root.querySelector('#sim-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
         const reqType = (this.root.querySelector('#sim-reqtype') as HTMLSelectElement).value;
         const busyGroups = Array.from(this.root.querySelectorAll('input[data-sim-busy]:checked')).map((el) => (el as HTMLInputElement).dataset.simBusy!);
+        const onFailure = !!(this.root.querySelector('#sim-failure') as HTMLInputElement | null)?.checked;
+        const failedScope = onFailure ? ((this.root.querySelector('#sim-fail-scope') as HTMLSelectElement | null)?.value || 'any') : 'any';
+        const failedTarget = onFailure && failedScope !== 'any' ? ((this.root.querySelector('#sim-fail-target') as HTMLSelectElement | null)?.value || '') : '';
+        const simCostEnabled = !!(this.root.querySelector('#sim-cost-en') as HTMLInputElement | null)?.checked;
+        const simCostModel = simCostEnabled ? ((this.root.querySelector('#sim-cost-model') as HTMLSelectElement | null)?.value || '') : '';
+        const simCostRaw = (this.root.querySelector('#sim-cost-usd') as HTMLInputElement | null)?.value.trim() || '';
+        const simCostVal = simCostRaw !== '' ? Number(simCostRaw) : NaN;
+        const modelSpendOverride = simCostEnabled && simCostModel && !Number.isNaN(simCostVal) ? { [simCostModel]: simCostVal } : undefined;
         this.simDraft = {
           model: (this.root.querySelector('#sim-model') as HTMLSelectElement).value,
           app_name: (this.root.querySelector('#sim-app') as HTMLSelectElement).value,
@@ -2991,7 +3336,16 @@ export class RouteLLMApp {
           payload_bytes: Number((this.root.querySelector('#sim-bytes') as HTMLInputElement).value) || 0,
           request_type: reqType,
           busy_groups: busyGroups,
-          on_failure: !!(this.root.querySelector('#sim-failure') as HTMLInputElement | null)?.checked,
+          on_failure: onFailure,
+          failed_scope: failedScope,
+          failed_target: failedTarget,
+          failed_group: failedScope === 'group' ? failedTarget : '',
+          failed_endpoint: failedScope === 'endpoint' ? failedTarget : '',
+          failed_model: failedScope === 'model' ? failedTarget : '',
+          sim_cost_enabled: simCostEnabled,
+          sim_cost_model: simCostModel,
+          sim_cost_usd: simCostRaw,
+          model_spend_usd: modelSpendOverride,
           has_media: reqType === 'image',
           has_tools: reqType === 'tools',
         };
@@ -3024,12 +3378,51 @@ export class RouteLLMApp {
     this.root.querySelector('#backup-btn')?.addEventListener('click', async () => {
       try {
         const res = await api('/api/v1/backup', { method: 'POST' });
-        this.notify(`Backup created: ${res.path}`);
+        this.notify(`Backup created: ${res.name || res.path}`);
       } catch (err: any) {
         this.notify(err.message, true);
       }
       void this.render();
     });
+    this.root.querySelector('#backup-cfg-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const snap = structuredClone(this.cachedSnap);
+      snap.storage = snap.storage || {};
+      snap.storage.auto_backup_enabled = !!(this.root.querySelector('#bk-auto-en') as HTMLInputElement | null)?.checked;
+      snap.storage.auto_backup_schedule = (this.root.querySelector('#bk-sched') as HTMLSelectElement | null)?.value || 'daily';
+      snap.storage.auto_backup_time = (this.root.querySelector('#bk-time') as HTMLInputElement | null)?.value || '03:00';
+      snap.storage.backup_keep_count = Math.max(0, Number((this.root.querySelector('#bk-keep') as HTMLInputElement | null)?.value) || 0);
+      try {
+        await this.saveSnapshot(snap, 'Update auto-backup policy');
+        this.notify('Saved backup policy.');
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    });
+    this.root.querySelectorAll('button[data-restore-backup]').forEach((b) => b.addEventListener('click', async () => {
+      const name = (b as HTMLElement).dataset.restoreBackup!;
+      if (!confirm(`Restore backup "${name}"? A pre-restore safety backup will be created first.`)) return;
+      try {
+        await api('/api/v1/backups/restore', { method: 'POST', body: JSON.stringify({ name }) });
+        this.configDraft = '';
+        this.notify(`Restored backup: ${name}`);
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-del-backup]').forEach((b) => b.addEventListener('click', async () => {
+      const name = (b as HTMLElement).dataset.delBackup!;
+      if (!confirm(`Delete backup "${name}"?`)) return;
+      try {
+        await api(`/api/v1/backups/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        this.notify(`Deleted backup: ${name}`);
+      } catch (err: any) {
+        this.notify(err.message, true);
+      }
+      void this.render();
+    }));
     this.root.querySelector('#save-cfg-btn')?.addEventListener('click', async () => {
       try {
         const raw = (this.root.querySelector('#cfg-json') as HTMLTextAreaElement).value;
@@ -3316,6 +3709,10 @@ export class RouteLLMApp {
       } catch (err: any) { this.notify(err.message, true); }
       void this.render();
     }));
+    this.root.querySelector('#mod-bc-en')?.addEventListener('change', (e) => {
+      const show = (e.target as HTMLInputElement).checked;
+      this.root.querySelectorAll('.mod-bc-field').forEach((el) => { (el as HTMLElement).style.display = show ? '' : 'none'; });
+    });
     this.root.querySelector('#mod-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const snap = structuredClone(this.cachedSnap);
@@ -3332,6 +3729,9 @@ export class RouteLLMApp {
         })(),
         price_in_per_mtok: Number((this.root.querySelector('#mod-pin') as HTMLInputElement).value) || 0,
         price_out_per_mtok: Number((this.root.querySelector('#mod-pout') as HTMLInputElement).value) || 0,
+        billing_cycle_enabled: !!(this.root.querySelector('#mod-bc-en') as HTMLInputElement | null)?.checked,
+        billing_reset_date: (this.root.querySelector('#mod-bdate') as HTMLInputElement)?.value.trim() || '',
+        billing_cycle_day: Math.min(31, Math.max(0, Number((this.root.querySelector('#mod-bday') as HTMLInputElement)?.value) || 0)),
         capabilities: {
           text: (this.root.querySelector('#cap-text') as HTMLInputElement).checked,
           vision: (this.root.querySelector('#cap-vision') as HTMLInputElement).checked,
@@ -3778,6 +4178,162 @@ function csvList(s: string): string[] {
 
 function esc(s: unknown): string {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function renderMarkdown(raw: string): string {
+  const codeBlocks: string[] = [];
+  let text = String(raw ?? '').replace(/\r\n/g, '\n');
+  // Extract fenced code blocks before escaping so their inner text is escaped once.
+  text = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_m, code) => {
+    const idx = codeBlocks.push(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`) - 1;
+    return `\u0000CB${idx}\u0000`;
+  });
+  const inlineFmt = (line: string): string => {
+    let s = esc(line);
+    s = s.replace(/`([^`]+)`/g, (_m, c) => `<code>${c}</code>`);
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    return s;
+  };
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const trim = line.trim();
+    if (!trim) { i++; continue; }
+    const cbMatch = trim.match(/^\u0000CB(\d+)\u0000$/);
+    if (cbMatch) { out.push(codeBlocks[Number(cbMatch[1])]); i++; continue; }
+    if (/^---+$/.test(trim)) { out.push('<hr>'); i++; continue; }
+    const hMatch = trim.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      out.push(`<h${lvl}>${inlineFmt(hMatch[2])}</h${lvl}>`);
+      i++; continue;
+    }
+    // Markdown table
+    if (trim.startsWith('|') && i + 1 < lines.length && /^\|[\s:|-]+\|/.test(lines[i + 1].trim())) {
+      const parseRow = (r: string) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      const headers = parseRow(trim);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        bodyRows.push(parseRow(lines[i]));
+        i++;
+      }
+      out.push(`<table><thead><tr>${headers.map((h) => `<th>${inlineFmt(h)}</th>`).join('')}</tr></thead><tbody>${bodyRows.map((r) => `<tr>${r.map((c) => `<td>${inlineFmt(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+      continue;
+    }
+    // Unordered list
+    if (/^[-*]\s+/.test(trim)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${inlineFmt(lines[i].trim().replace(/^[-*]\s+/, ''))}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join('')}</ul>`);
+      continue;
+    }
+    // Ordered list
+    if (/^\d+\.\s+/.test(trim)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(`<li>${inlineFmt(lines[i].trim().replace(/^\d+\.\s+/, ''))}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join('')}</ol>`);
+      continue;
+    }
+    // Paragraph (join contiguous non-blank plain lines)
+    const pLines: string[] = [];
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (!t || /^\u0000CB\d+\u0000$/.test(t) || /^#{1,3}\s+/.test(t) || /^---+$/.test(t) || /^[-*]\s+/.test(t) || /^\d+\.\s+/.test(t) || t.startsWith('|')) break;
+      pLines.push(inlineFmt(lines[i]));
+      i++;
+    }
+    out.push(`<p>${pLines.join('<br>')}</p>`);
+  }
+  return out.join('');
+}
+
+function renderFlowChart(opts: {
+  app: string;
+  requested: string;
+  rules: string[];
+  routedTo: string;
+  endpoint: string;
+  upstreamModel: string;
+  isError: boolean;
+  evaluations: any[];
+  retryCount: number;
+  staticCls: string;
+  marginStyle: string;
+  allRules?: any[];
+}): string {
+  const stCls = opts.staticCls || '';
+  const evals = Array.isArray(opts.evaluations) ? opts.evaluations : [];
+  const chosenBase = String(opts.routedTo || '').split(' (')[0];
+  const rejected = evals.filter((e: any) => e && e.eligible === false && e.alias_name && e.alias_name !== chosenBase);
+  const hasRuleOverride = opts.rules.length > 0 && evals.some((e: any) => String(e?.reason || '').startsWith('rule'));
+  const hasBranch = rejected.length > 0 || opts.retryCount > 0 || hasRuleOverride;
+
+  const resolveRuleName = (entry: string): string => {
+    const idPart = String(entry || '').split(':')[0];
+    if (Array.isArray(opts.allRules)) {
+      const found = opts.allRules.find((x: any) => x && x.id === idPart);
+      if (found && found.name) return String(found.name);
+    }
+    return idPart || entry;
+  };
+  const ruleNames = opts.rules.map(resolveRuleName).filter(Boolean);
+  const rulesLabel = ruleNames.length ? ruleNames.join(', ') : 'Default tier';
+
+  const step1 = `<div class="sim-step${stCls}">1. App<br><strong>${esc(opts.app)}</strong></div>`;
+  const step2 = `<div class="sim-step${stCls}">2. Request<br><strong>${esc(opts.requested)}</strong></div>`;
+  const step3 = `<div class="sim-step accent${stCls}">3. Rules<br><strong>${esc(rulesLabel)}</strong></div>`;
+  const step4 = `<div class="sim-step ${opts.isError ? 'err' : 'ok'}${stCls}">4. Routed To<br><strong>${esc(opts.routedTo)}</strong></div>`;
+  const step5 = `<div class="sim-step${stCls}">5. Upstream<br><strong>${esc(opts.endpoint)}</strong></div>`;
+  const step6 = `<div class="sim-step accent${stCls}">6. Model<br><strong>${esc(opts.upstreamModel)}</strong></div>`;
+
+  if (!hasBranch) {
+    return `<div class="sim-stage" style="${opts.marginStyle}">
+      <div class="sim-flow-row">
+        ${step1}<span class="rule-arrow"></span>
+        ${step2}<span class="rule-arrow"></span>
+        ${step3}<span class="rule-arrow"></span>
+        ${step4}<span class="rule-arrow"></span>
+        ${step5}<span class="rule-arrow"></span>
+        ${step6}
+      </div>
+    </div>`;
+  }
+
+  let blockedText = 'primary skipped';
+  if (rejected.length > 0) {
+    const r0 = rejected[0];
+    const reason = String(r0.reason || 'unavailable').replace(/_/g, ' ');
+    blockedText = `${r0.alias_name} (${reason})`;
+  } else if (opts.retryCount > 0) {
+    blockedText = `failover after ${opts.retryCount} retry`;
+  } else if (hasRuleOverride) {
+    blockedText = ruleNames.length ? `rule override (${ruleNames.join(', ')})` : 'rule override';
+  }
+
+  return `<div class="sim-stage" style="${opts.marginStyle}">
+    <div class="sim-flow-row">
+      ${step1}<span class="rule-arrow"></span>
+      ${step2}<span class="rule-arrow"></span>
+      ${step3}<span class="rule-arrow"></span>
+      <div class="sim-step blocked${stCls}"><span class="sim-x-badge">✕</span>${esc(blockedText)}</div>
+    </div>
+    <div class="sim-branch-row">
+      <span class="sim-branch-elbow" aria-hidden="true"></span>
+      ${step4}<span class="rule-arrow"></span>
+      ${step5}<span class="rule-arrow"></span>
+      ${step6}
+    </div>
+  </div>`;
 }
 
 function fmtTok(n: number): string {

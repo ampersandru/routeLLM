@@ -187,12 +187,16 @@ type HelperNode struct {
 }
 
 type StorageConfig struct {
-	RetentionDays        int   `json:"retention_days" yaml:"retention_days"`
-	MaxRequests          int   `json:"max_requests" yaml:"max_requests"`
-	LogBatchSize         int   `json:"log_batch_size" yaml:"log_batch_size"`
-	LogQueueSize         int   `json:"log_queue_size" yaml:"log_queue_size"`
-	CheckpointIntervalSec int  `json:"checkpoint_interval_sec" yaml:"checkpoint_interval_sec"`
-	BackupDir            string `json:"backup_dir" yaml:"backup_dir"`
+	RetentionDays         int    `json:"retention_days" yaml:"retention_days"`
+	MaxRequests           int    `json:"max_requests" yaml:"max_requests"`
+	LogBatchSize          int    `json:"log_batch_size" yaml:"log_batch_size"`
+	LogQueueSize          int    `json:"log_queue_size" yaml:"log_queue_size"`
+	CheckpointIntervalSec int    `json:"checkpoint_interval_sec" yaml:"checkpoint_interval_sec"`
+	BackupDir             string `json:"backup_dir" yaml:"backup_dir"`
+	AutoBackupEnabled     bool   `json:"auto_backup_enabled,omitempty" yaml:"auto_backup_enabled,omitempty"`
+	AutoBackupSchedule    string `json:"auto_backup_schedule,omitempty" yaml:"auto_backup_schedule,omitempty"` // hourly | daily | weekly
+	AutoBackupTime        string `json:"auto_backup_time,omitempty" yaml:"auto_backup_time,omitempty"`         // HH:MM (default 03:00)
+	BackupKeepCount       int    `json:"backup_keep_count,omitempty" yaml:"backup_keep_count,omitempty"`       // max backups to keep (0 = unlimited)
 }
 
 type GroupConfig struct {
@@ -251,10 +255,40 @@ type RealModel struct {
 	MaxOutputTokens   int            `json:"max_output_tokens" yaml:"max_output_tokens"`
 	Capabilities      Capabilities   `json:"capabilities" yaml:"capabilities"`
 	Defaults          map[string]any `json:"defaults,omitempty" yaml:"defaults,omitempty"`
-	PriceInPerMTok    float64        `json:"price_in_per_mtok,omitempty" yaml:"price_in_per_mtok,omitempty"`
-	PriceOutPerMTok   float64        `json:"price_out_per_mtok,omitempty" yaml:"price_out_per_mtok,omitempty"`
+	PriceInPerMTok      float64        `json:"price_in_per_mtok,omitempty" yaml:"price_in_per_mtok,omitempty"`
+	PriceOutPerMTok     float64        `json:"price_out_per_mtok,omitempty" yaml:"price_out_per_mtok,omitempty"`
+	BillingCycleEnabled bool           `json:"billing_cycle_enabled,omitempty" yaml:"billing_cycle_enabled,omitempty"` // optional; for cloud models with billing resets
+	BillingCycleDay     int            `json:"billing_cycle_day,omitempty" yaml:"billing_cycle_day,omitempty"`         // 1-31 day of month (0 = 1st)
+	BillingResetDate    string         `json:"billing_reset_date,omitempty" yaml:"billing_reset_date,omitempty"`       // optional YYYY-MM-DD explicit reset date
 	LastVerifiedAt    string         `json:"last_verified_at,omitempty" yaml:"last_verified_at,omitempty"`
 	OperatorOverride  bool           `json:"operator_override,omitempty" yaml:"operator_override,omitempty"`
+}
+
+// BillingCycleStart returns the start timestamp (UTC) of the model's current billing cycle.
+func (m RealModel) BillingCycleStart(now time.Time) time.Time {
+	now = now.UTC()
+	if m.BillingResetDate != "" {
+		if t, err := time.Parse("2006-01-02", strings.TrimSpace(m.BillingResetDate)); err == nil {
+			return t.UTC()
+		}
+	}
+	day := m.BillingCycleDay
+	if day < 1 || day > 31 {
+		day = 1
+	}
+	clampDay := func(y int, mo time.Month, d int) int {
+		last := time.Date(y, mo+1, 0, 0, 0, 0, 0, time.UTC).Day()
+		if d > last {
+			return last
+		}
+		return d
+	}
+	cur := time.Date(now.Year(), now.Month(), clampDay(now.Year(), now.Month(), day), 0, 0, 0, 0, time.UTC)
+	if cur.After(now) {
+		prev := now.AddDate(0, -1, 0)
+		cur = time.Date(prev.Year(), prev.Month(), clampDay(prev.Year(), prev.Month(), day), 0, 0, 0, 0, time.UTC)
+	}
+	return cur
 }
 
 type Alias struct {
@@ -300,9 +334,11 @@ type RoutingRule struct {
 	TimeTo      string `json:"time_to,omitempty" yaml:"time_to,omitempty"`           // HH:MM (24h; supports overnight e.g. 22:00-06:00)
 	Days             string `json:"days,omitempty" yaml:"days,omitempty"`                             // all | weekdays | weekends | csv
 	MatchRequestType string `json:"match_request_type,omitempty" yaml:"match_request_type,omitempty"` // chat | image | tools | embed | rerank | decision
-	MatchGroupBusy   string `json:"match_group_busy,omitempty" yaml:"match_group_busy,omitempty"`     // optional group_id that must be busy
-	MatchOnFailure   bool   `json:"match_on_failure,omitempty" yaml:"match_on_failure,omitempty"`     // true = match during failover / 503
-	HasMedia         *bool  `json:"has_media,omitempty" yaml:"has_media,omitempty"`
+	MatchGroupBusy   string  `json:"match_group_busy,omitempty" yaml:"match_group_busy,omitempty"`     // optional group_id that must be busy
+	MatchOnFailure   bool    `json:"match_on_failure,omitempty" yaml:"match_on_failure,omitempty"`     // true = match during failover / 503
+	MatchCostModel   string  `json:"match_cost_model,omitempty" yaml:"match_cost_model,omitempty"`     // model ID or upstream model for billing-cycle cost rule
+	MatchCostUSD     float64 `json:"match_cost_usd,omitempty" yaml:"match_cost_usd,omitempty"`         // USD threshold (>=)
+	HasMedia         *bool   `json:"has_media,omitempty" yaml:"has_media,omitempty"`
 	HasTools    *bool  `json:"has_tools,omitempty" yaml:"has_tools,omitempty"`
 	MinBytes    int64  `json:"min_bytes,omitempty" yaml:"min_bytes,omitempty"`
 	Action      string `json:"action" yaml:"action"` // prefer_primary | prefer_secondary | pin_primary | pin_secondary | skip_secondary | route_alias | route_group

@@ -28,6 +28,7 @@ var ErrConflict = errors.New("optimistic version conflict")
 
 // Store manages durable SQLite state with WAL, foreign keys, and a bounded async log writer.
 type Store struct {
+	mu      sync.Mutex
 	db      *sql.DB
 	path    string
 	logCh   chan logItem
@@ -1128,6 +1129,28 @@ func (s *Store) ComputeStats(f RequestFilter) (StatsSummary, error) {
 	return st, nil
 }
 
+// ComputeModelTokensSince returns input/output token totals grouped by resolved upstream/public model since an RFC3339 timestamp.
+func (s *Store) ComputeModelTokensSince(since string) (map[string][2]int64, error) {
+	rows, err := s.db.Query(`SELECT COALESCE(NULLIF(upstream_model, ''), public_model), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+		FROM requests WHERE started_at >= ? GROUP BY 1`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][2]int64{}
+	for rows.Next() {
+		var key string
+		var inTok, outTok int64
+		if err := rows.Scan(&key, &inTok, &outTok); err != nil {
+			return nil, err
+		}
+		if key != "" {
+			out[key] = [2]int64{inTok, outTok}
+		}
+	}
+	return out, nil
+}
+
 // Backup performs an online consistent SQLite backup using VACUUM INTO (includes WAL state).
 func (s *Store) Backup(ctx context.Context, destPath string) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
@@ -1136,6 +1159,52 @@ func (s *Store) Backup(ctx context.Context, destPath string) error {
 	_ = os.Remove(destPath)
 	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, destPath)
 	return err
+}
+
+// RestoreFromFile replaces the live SQLite database with the given backup file and reopens it.
+func (s *Store) RestoreFromFile(srcPath string) error {
+	info, err := os.Stat(srcPath)
+	if err != nil {
+		return fmt.Errorf("backup file not found: %w", err)
+	}
+	if info.Size() < 1024 {
+		return fmt.Errorf("backup file appears too small or corrupted")
+	}
+	// Quick SQLite header check.
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	hdr := make([]byte, 16)
+	_, rErr := f.Read(hdr)
+	_ = f.Close()
+	if rErr != nil || string(hdr) != "SQLite format 3\x00" {
+		return fmt.Errorf("invalid SQLite backup file")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tmpPath := s.path + ".restore-tmp"
+	srcData, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(tmpPath, srcData, 0o640); err != nil {
+		return err
+	}
+	_ = s.db.Close()
+	_ = os.Remove(s.path + "-wal")
+	_ = os.Remove(s.path + "-shm")
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", s.path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	if err != nil {
+		return err
+	}
+	db.SetMaxOpenConns(4)
+	s.db = db
+	return nil
 }
 
 // Checkpoint runs a passive WAL checkpoint.

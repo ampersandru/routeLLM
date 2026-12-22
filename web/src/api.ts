@@ -4,6 +4,10 @@ export function setCSRF(tok: string) {
   csrfToken = tok || '';
 }
 
+export function getCSRF(): string {
+  return csrfToken;
+}
+
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     ...(opts.headers as Record<string, string> || {}),

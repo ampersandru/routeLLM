@@ -51,8 +51,12 @@ type RequestFacts struct {
 	Now          time.Time // optional; defaults to time.Now()
 	PayloadBytes int64
 	RequestType  string          // chat | image | tools | embed | rerank | decision
-	BusyGroups   map[string]bool // optional simulator override: groups treated as busy
-	OnFailure    bool            // true when evaluating failover after an upstream error / 503
+	BusyGroups    map[string]bool    // optional simulator override: groups treated as busy
+	ModelSpendUSD  map[string]float64 // optional current billing-cycle spend per model ID / upstream model
+	OnFailure      bool               // true when evaluating failover after an upstream error / 503
+	FailedGroup    string             // optional simulator override: treat this group as failed/unreachable
+	FailedEndpoint string             // optional simulator override: treat this endpoint as failed/unreachable
+	FailedModel    string             // optional simulator override: treat this model/alias as failed/unreachable
 	HasMedia     bool
 	HasTools     bool
 	AllowedSet   map[string]bool // nil = allow all (e.g. simulator)
@@ -63,6 +67,36 @@ func isGroupBusy(adm *admission.Manager, facts RequestFacts, groupID string) boo
 		return true
 	}
 	return adm.GroupBusy(groupID)
+}
+
+func lookupModelSpend(snap *config.Snapshot, spend map[string]float64, key string) float64 {
+	if len(spend) == 0 || key == "" {
+		return 0
+	}
+	if v, ok := spend[key]; ok {
+		return v
+	}
+	lower := strings.ToLower(strings.TrimSpace(key))
+	for k, v := range spend {
+		if strings.ToLower(k) == lower {
+			return v
+		}
+	}
+	if snap != nil {
+		for _, m := range snap.Models {
+			if strings.EqualFold(m.ID, key) || strings.EqualFold(m.UpstreamModel, key) {
+				if v, ok := spend[m.ID]; ok {
+					return v
+				}
+				if m.UpstreamModel != "" {
+					if v, ok := spend[m.UpstreamModel]; ok {
+						return v
+					}
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // HasMedia recursively inspects an OpenAI messages slice for image/video/audio blocks.
@@ -203,6 +237,12 @@ func Plan(
 		if r.MatchOnFailure && !facts.OnFailure {
 			continue
 		}
+		if r.MatchCostModel != "" && r.MatchCostUSD > 0 {
+			spend := lookupModelSpend(snap, facts.ModelSpendUSD, r.MatchCostModel)
+			if spend < r.MatchCostUSD {
+				continue
+			}
+		}
 		if r.HasMedia != nil && *r.HasMedia != facts.HasMedia {
 			continue
 		}
@@ -336,6 +376,25 @@ func Plan(
 		if !ok || !ep.Enabled {
 			dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
 				AliasName: candName, EndpointID: model.EndpointID, Eligible: false, Reason: "endpoint_disabled",
+			})
+			continue
+		}
+
+		if facts.FailedEndpoint != "" && strings.EqualFold(ep.ID, facts.FailedEndpoint) {
+			dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
+				AliasName: candName, EndpointID: ep.ID, GroupID: ep.GroupID, Eligible: false, Reason: "endpoint_failed_simulated",
+			})
+			continue
+		}
+		if facts.FailedGroup != "" && strings.EqualFold(ep.GroupID, facts.FailedGroup) {
+			dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
+				AliasName: candName, EndpointID: ep.ID, GroupID: ep.GroupID, Eligible: false, Reason: "group_failed_simulated",
+			})
+			continue
+		}
+		if facts.FailedModel != "" && (strings.EqualFold(candName, facts.FailedModel) || strings.EqualFold(model.ID, facts.FailedModel) || strings.EqualFold(model.UpstreamModel, facts.FailedModel)) {
+			dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
+				AliasName: candName, EndpointID: ep.ID, GroupID: ep.GroupID, Eligible: false, Reason: "model_failed_simulated",
 			})
 			continue
 		}
