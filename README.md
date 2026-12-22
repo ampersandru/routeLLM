@@ -103,9 +103,8 @@ Define virtual models with ordered primary → overflow failover chains and pinn
 ### Rule Engine & Route Simulator
 Test routing behavior before sending traffic with an interactive simulator showing the step-by-step decision flow (`Request → Rules Matched → Routed To → Upstream`). Build priority-tiered `When / And if / Then do` automations inline with day-of-week chips and custom routing actions.
 
-<p align="center">
-  <img width="1100" alt="routeLLM Rule Engine and Simulator" src="https://github.com/user-attachments/assets/8aa53f33-bff7-49de-ae52-0e5a633c5a9d" />
-</p>
+<img width="1261" height="1228" alt="image" src="https://github.com/user-attachments/assets/52236fdb-d47b-4a6d-8534-9e1a89c3a715" />
+
 
 ## License
 
