@@ -94,6 +94,11 @@ Manage isolated concurrency groups (capacity, queue limits, FIFO/weighted policy
   <img width="1100" alt="routeLLM Endpoints and Concurrency Groups" src="https://github.com/user-attachments/assets/9592007a-119d-4394-8488-6357f2499d2b" />
 </p>
 
+### Visual of the Request Path
+Know exactly why routeLLM routed a request a certain way in a simple visual flow chart (or complicated, full decision JSON)
+
+<img width="701" height="445" alt="image" src="https://github.com/user-attachments/assets/d55a00af-8b90-4dac-9324-b6bf01051530" />
+
 ### Aliases & Virtual Models
 Define virtual models with ordered primary → overflow failover chains and pinned aliases mapped directly to `Model: ID (Upstream Model)`, with per-alias sampling defaults, Swift profiles, reasoning budgets, and Strata Experimental Speed Projection (`ESP`) badges. Save Alias profiles so you can quickly go back and forth on different models without having to edit every alias again
 
