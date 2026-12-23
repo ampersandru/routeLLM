@@ -64,8 +64,7 @@ routeLLM uses five building blocks to route requests cleanly across your local G
 ### Overview
 Live gateway snapshot featuring a copyable `/v1` endpoint bar, 24h median decode/prefill sparklines, active slot grid, per-GPU load/temp/power/VRAM bars (including remote helper nodes like `[n305]`), host & helper CPU/RAM cards, concurrency group status, and a customizable recent requests table.
 
-<img width="1264" height="1271" alt="image" src="https://github.com/user-attachments/assets/c06ae5b5-7291-4086-bc62-6d41197a9fdc" />
-
+<img width="1262" height="1271" alt="image" src="https://github.com/user-attachments/assets/8ddb5179-342b-498d-8c94-09799821e9b4" />
 
 ### System & GPU Telemetry
 Historical CPU, memory, and total GPU power charts with date-range selectors, detailed per-GPU cards (load, power, clocks, VRAM, PCIe link speed, UUID/bus), remote helper CPU/RAM & GPU monitoring, and a 24h electricity cost breakdown sorted by GPU and Time-of-Use (TOU) tariff tier.
