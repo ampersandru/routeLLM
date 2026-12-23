@@ -70,9 +70,8 @@ Live gateway snapshot featuring a copyable `/v1` endpoint bar, 24h median decode
 ### System & GPU Telemetry
 Historical CPU, memory, and total GPU power charts with date-range selectors, detailed per-GPU cards (load, power, clocks, VRAM, PCIe link speed, UUID/bus), remote helper CPU/RAM & GPU monitoring, and a 24h electricity cost breakdown sorted by GPU and Time-of-Use (TOU) tariff tier.
 
-<p align="center">
-  <img width="1100" alt="routeLLM System and GPU Telemetry" src="https://github.com/user-attachments/assets/0b5bddc4-a130-4e3f-90ac-55379bec46c8" />
-</p>
+<img width="1264" height="1183" alt="image" src="https://github.com/user-attachments/assets/719331c0-b26b-4b00-bb66-e23c1c99d2bb" />
+
 
 ### Statistics & Cost Savings
 Token and request time-series graphs, estimated net savings (per-model API savings minus measured electricity cost), usage breakdowns by virtual model, endpoint, application, and real alias/model, plus p50/p95/p99 duration and TTFT latency percentiles.
