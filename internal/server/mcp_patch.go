@@ -88,8 +88,9 @@ func extraMCPToolDefs() []map[string]any {
 					"name":           map[string]any{"type": "string"},
 					"description":    map[string]any{"type": "string"},
 					"candidates":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"enabled":        map[string]any{"type": "boolean"},
-					"auto_max_bytes": map[string]any{"type": "integer"},
+					"enabled":         map[string]any{"type": "boolean"},
+					"auto_max_bytes":  map[string]any{"type": "integer"},
+					"auto_max_tokens": map[string]any{"type": "integer"},
 				},
 			},
 		},
@@ -394,6 +395,9 @@ func (s *Server) callExtraMCPTool(r *http.Request, name string, args map[string]
 		}
 		if v, ok := args["auto_max_bytes"].(float64); ok {
 			vm.AutoMaxBytes = int64(v)
+		}
+		if v, ok := args["auto_max_tokens"].(float64); ok {
+			vm.AutoMaxTokens = int64(v)
 		}
 		if cs, ok := args["candidates"].([]any); ok {
 			list := make([]string, 0, len(cs))

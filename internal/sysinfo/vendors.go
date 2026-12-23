@@ -24,6 +24,12 @@ func QueryAMDGPU(ctx context.Context) ([]GPUInfo, error) {
 		)
 		if out, err := cmd.Output(); err == nil {
 			if gpus, pErr := ParseRocmSMIJSON(out); pErr == nil && len(gpus) > 0 {
+				// Best-effort AMD per-GPU process VRAM lookup.
+				pctx, pcancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+				if pout, perr := exec.CommandContext(pctx, "rocm-smi", "--showpids", "--showpidgpus", "--json").Output(); perr == nil && len(pout) > 0 {
+					attachAMDPids(gpus, pout)
+				}
+				pcancel()
 				return gpus, nil
 			}
 		}
@@ -156,6 +162,18 @@ func ParseIntelGPUTopJSON(raw []byte) ([]GPUInfo, error) {
 		Engines map[string]struct {
 			Busy float64 `json:"busy"`
 		} `json:"engines"`
+		Clients map[string]struct {
+			Name   string `json:"name"`
+			PID    string `json:"pid"`
+			Memory struct {
+				System struct {
+					Total string `json:"total"`
+				} `json:"system"`
+				Local struct {
+					Total string `json:"total"`
+				} `json:"local"`
+			} `json:"memory"`
+		} `json:"clients"`
 	}
 	if err := json.Unmarshal([]byte(s[idx:end]), &obj); err != nil {
 		return nil, err
@@ -170,6 +188,22 @@ func ParseIntelGPUTopJSON(raw []byte) ([]GPUInfo, error) {
 	if pwr == 0 {
 		pwr = obj.Power.Package
 	}
+	var procs []GPUProcess
+	for _, c := range obj.Clients {
+		pid := parseInt(c.PID)
+		totB := parseFloat(c.Memory.Local.Total)
+		if totB <= 0 {
+			totB = parseFloat(c.Memory.System.Total)
+		}
+		usedMiB := int(totB / (1024 * 1024))
+		if totB > 0 && usedMiB == 0 {
+			usedMiB = 1
+		}
+		if pid > 0 || c.Name != "" {
+			procs = append(procs, GPUProcess{PID: pid, Name: c.Name, UsedMiB: usedMiB})
+		}
+	}
+	sortGPUProcesses(procs)
 	g := GPUInfo{
 		Index:      0,
 		UUID:       "intel-gpu-0",
@@ -177,8 +211,39 @@ func ParseIntelGPUTopJSON(raw []byte) ([]GPUInfo, error) {
 		UtilPct:    int(maxBusy + 0.5),
 		PowerW:     pwr,
 		SMClockMHz: int(obj.Frequency.Actual + 0.5),
+		Processes:  procs,
 	}
 	return []GPUInfo{g}, nil
+}
+
+func attachAMDPids(gpus []GPUInfo, raw []byte) {
+	var root struct {
+		System map[string]string `json:"system"`
+	}
+	if json.Unmarshal(raw, &root) != nil || len(root.System) == 0 {
+		return
+	}
+	for k, v := range root.System {
+		if !strings.HasPrefix(k, "PID") {
+			continue
+		}
+		pid := parseInt(strings.TrimPrefix(k, "PID"))
+		fields := strings.Fields(v)
+		if pid <= 0 || len(fields) < 3 {
+			continue
+		}
+		name := fields[0]
+		vramB := parseFloat(fields[2])
+		usedMiB := int(vramB / (1024 * 1024))
+		if vramB > 0 && usedMiB == 0 {
+			usedMiB = 1
+		}
+		// Attach to GPU 0 when rocm-smi doesn't include explicit GPU mapping in the value.
+		gpus[0].Processes = append(gpus[0].Processes, GPUProcess{PID: pid, Name: name, Type: "C", UsedMiB: usedMiB})
+	}
+	for i := range gpus {
+		sortGPUProcesses(gpus[i].Processes)
+	}
 }
 
 // queryDRMGPUByVendor reads basic AMD/Intel GPU stats from /sys/class/drm/card*/device.

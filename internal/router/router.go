@@ -36,9 +36,10 @@ type Decision struct {
 	Pinned        bool                  `json:"pinned"`
 	ShouldQueue   bool                  `json:"should_queue"`
 	Evaluations   []CandidateEvaluation `json:"evaluations"`
-	MatchedRules  []string              `json:"matched_rules,omitempty"`
-	PayloadBytes  int64                 `json:"payload_bytes"`
-	HasMedia      bool                  `json:"has_media"`
+	MatchedRules    []string              `json:"matched_rules,omitempty"`
+	PayloadBytes    int64                 `json:"payload_bytes"`
+	EstimatedTokens int64                 `json:"estimated_tokens,omitempty"`
+	HasMedia        bool                  `json:"has_media"`
 	HasTools      bool                  `json:"has_tools"`
 	TelemetryMode string                `json:"telemetry_mode"`
 	TelemetryAge  float64               `json:"telemetry_age_sec"`
@@ -49,8 +50,9 @@ type RequestFacts struct {
 	Model        string
 	AppName      string
 	Now          time.Time // optional; defaults to time.Now()
-	PayloadBytes int64
-	RequestType  string          // chat | image | tools | embed | rerank | decision
+	PayloadBytes    int64
+	EstimatedTokens int64
+	RequestType     string // chat | image | tools | embed | rerank | decision
 	BusyGroups    map[string]bool    // optional simulator override: groups treated as busy
 	ModelSpendUSD  map[string]float64 // optional current billing-cycle spend per model ID / upstream model
 	OnFailure      bool               // true when evaluating failover after an upstream error / 503
@@ -124,6 +126,37 @@ func HasMedia(v any) bool {
 	return false
 }
 
+// EstimateTextTokens estimates prompt tokens (~4 chars/token) from JSON text while ignoring base64 image payloads.
+func EstimateTextTokens(v any) int64 {
+	var chars int64
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case string:
+			if strings.HasPrefix(t, "data:image/") || strings.HasPrefix(t, "data:audio/") || strings.HasPrefix(t, "data:video/") {
+				return
+			}
+			chars += int64(len(t))
+		case map[string]any:
+			for k, val := range t {
+				if k == "image_url" || k == "input_image" || k == "input_audio" {
+					continue
+				}
+				walk(val)
+			}
+		case []any:
+			for _, item := range t {
+				walk(item)
+			}
+		}
+	}
+	walk(v)
+	if chars <= 0 {
+		return 0
+	}
+	return (chars + 3) / 4
+}
+
 // HasTools reports whether the request includes a non-empty tools list.
 func HasTools(body map[string]any) bool {
 	if t, ok := body["tools"].([]any); ok && len(t) > 0 {
@@ -147,9 +180,10 @@ func Plan(
 
 	telMode, _, telAge, _, _ := tel.Status()
 	dec := &Decision{
-		PublicModel:   facts.Model,
-		PayloadBytes:  facts.PayloadBytes,
-		HasMedia:      facts.HasMedia,
+		PublicModel:     facts.Model,
+		PayloadBytes:    facts.PayloadBytes,
+		EstimatedTokens: facts.EstimatedTokens,
+		HasMedia:        facts.HasMedia,
 		HasTools:      facts.HasTools,
 		TelemetryMode: telMode,
 		TelemetryAge:  telAge,
@@ -425,6 +459,13 @@ func Plan(
 				dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
 					AliasName: candName, EndpointID: ep.ID, GroupID: ep.GroupID, Eligible: false,
 					Reason: fmt.Sprintf("bytes_exceeded_%d_gt_%d", facts.PayloadBytes, virt.AutoMaxBytes),
+				})
+				continue
+			}
+			if virt.AutoMaxTokens > 0 && facts.EstimatedTokens > virt.AutoMaxTokens {
+				dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
+					AliasName: candName, EndpointID: ep.ID, GroupID: ep.GroupID, Eligible: false,
+					Reason: fmt.Sprintf("est_tokens_exceeded_%d_gt_%d", facts.EstimatedTokens, virt.AutoMaxTokens),
 				})
 				continue
 			}

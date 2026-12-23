@@ -316,7 +316,8 @@ type VirtualModel struct {
 	Candidates       []string       `json:"candidates" yaml:"candidates"` // ordered alias names
 	Defaults         map[string]any `json:"defaults,omitempty" yaml:"defaults,omitempty"`
 	QueueOnPrimary   bool           `json:"queue_on_primary" yaml:"queue_on_primary"`
-	AutoMaxBytes     int64          `json:"auto_max_bytes" yaml:"auto_max_bytes"` // explicit bytes cutoff, never labeled tokens
+	AutoMaxBytes     int64          `json:"auto_max_bytes" yaml:"auto_max_bytes"`                         // raw HTTP JSON payload bytes cutoff (0 = unlimited)
+	AutoMaxTokens    int64          `json:"auto_max_tokens,omitempty" yaml:"auto_max_tokens,omitempty"`   // rough text-only token estimate (~4 chars/tok, ignores base64 images)
 	RequireVision    bool           `json:"require_vision" yaml:"require_vision"`
 	RequireTools     bool           `json:"require_tools" yaml:"require_tools"`
 	RequireReasoning bool           `json:"require_reasoning" yaml:"require_reasoning"`

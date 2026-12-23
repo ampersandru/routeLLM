@@ -12,26 +12,37 @@ import (
 	"time"
 )
 
-// GPUInfo holds metrics reported by nvidia-smi for one physical GPU.
+// GPUProcess holds per-process VRAM usage reported for one physical GPU.
+type GPUProcess struct {
+	PID     int    `json:"pid"`
+	Name    string `json:"name"`
+	Type    string `json:"type,omitempty"` // C | G | C+G
+	UsedMiB int    `json:"used_mib"`
+}
+
+// GPUInfo holds metrics reported by nvidia-smi / rocm-smi / intel_gpu_top for one physical GPU.
 type GPUInfo struct {
-	Index        int     `json:"index"`
-	UUID         string  `json:"uuid"`
-	Name         string  `json:"name"`
-	UtilPct      int     `json:"util_pct"`
-	MemUsedMiB   int     `json:"mem_used_mib"`
-	MemFreeMiB   int     `json:"mem_free_mib"`
-	MemTotalMiB  int     `json:"mem_total_mib"`
-	TempC        int     `json:"temp_c"`
-	PowerW       float64 `json:"power_w"`
-	PowerLimitW  float64 `json:"power_limit_w"`
-	SMClockMHz   int     `json:"sm_clock_mhz"`
-	MemClockMHz  int     `json:"mem_clock_mhz"`
-	PCIeGen      string  `json:"pcie_gen"`
-	PCIeWidth    string  `json:"pcie_width"`
-	PCIeGenMax   string  `json:"pcie_gen_max,omitempty"`
-	PCIeWidthMax string  `json:"pcie_width_max,omitempty"`
-	PCIAddress   string  `json:"pci_address"`
-	ModelLoaded  bool    `json:"model_loaded,omitempty"`
+	Index        int          `json:"index"`
+	UUID         string       `json:"uuid"`
+	Name         string       `json:"name"`
+	UtilPct      int          `json:"util_pct"`
+	MemUsedMiB   int          `json:"mem_used_mib"`
+	MemFreeMiB   int          `json:"mem_free_mib"`
+	MemTotalMiB  int          `json:"mem_total_mib"`
+	TempC        int          `json:"temp_c"`
+	PowerW       float64      `json:"power_w"`
+	PowerLimitW  float64      `json:"power_limit_w"`
+	SMClockMHz   int          `json:"sm_clock_mhz"`
+	MemClockMHz  int          `json:"mem_clock_mhz"`
+	PCIeGen      string       `json:"pcie_gen"`
+	PCIeWidth    string       `json:"pcie_width"`
+	PCIeGenMax   string       `json:"pcie_gen_max,omitempty"`
+	PCIeWidthMax string       `json:"pcie_width_max,omitempty"`
+	PCIAddress   string       `json:"pci_address"`
+	ModelLoaded  bool         `json:"model_loaded,omitempty"`
+	Processes    []GPUProcess `json:"processes,omitempty"`
+	Offline      bool         `json:"offline,omitempty"`
+	OfflineError string       `json:"offline_error,omitempty"`
 }
 
 // SystemInfo holds host CPU, memory, load average, and uptime metrics (works on any Linux host).
@@ -113,7 +124,113 @@ func QueryNvidiaSMI(ctx context.Context) ([]GPUInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nvidia-smi failed: %w", err)
 	}
-	return ParseNvidiaSMICSV(string(out))
+	gpus, err := ParseNvidiaSMICSV(string(out))
+	if err != nil || len(gpus) == 0 {
+		return gpus, err
+	}
+	// Populate per-GPU processes strictly keyed by gpu_uuid (so GPU 0 only gets GPU 0's processes).
+	pctx, pcancel := context.WithTimeout(ctx, 3*time.Second)
+	defer pcancel()
+	if pout, pErr := exec.CommandContext(pctx, "nvidia-smi",
+		"--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
+		"--format=csv,noheader,nounits",
+	).Output(); pErr == nil && len(strings.TrimSpace(string(pout))) > 0 {
+		byUUID := ParseNvidiaProcessesCSV(string(pout))
+		for i := range gpus {
+			if procs, ok := byUUID[gpus[i].UUID]; ok {
+				gpus[i].Processes = procs
+			}
+		}
+	} else if tout, tErr := exec.CommandContext(pctx, "nvidia-smi").Output(); tErr == nil {
+		byIdx := ParseNvidiaProcessesTable(string(tout))
+		for i := range gpus {
+			if procs, ok := byIdx[gpus[i].Index]; ok {
+				gpus[i].Processes = procs
+			}
+		}
+	}
+	return gpus, nil
+}
+
+// ParseNvidiaProcessesCSV parses `--query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits`.
+func ParseNvidiaProcessesCSV(raw string) map[string][]GPUProcess {
+	out := map[string][]GPUProcess{}
+	sc := bufio.NewScanner(strings.NewReader(raw))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, ",")
+		if len(parts) < 4 {
+			continue
+		}
+		uuid := strings.TrimSpace(parts[0])
+		pid := parseInt(strings.TrimSpace(parts[1]))
+		name := strings.TrimSpace(parts[2])
+		used := parseInt(strings.TrimSpace(parts[3]))
+		if uuid == "" || pid <= 0 {
+			continue
+		}
+		out[uuid] = append(out[uuid], GPUProcess{PID: pid, Name: name, Type: "C", UsedMiB: used})
+	}
+	sortGPUProcessesMapStr(out)
+	return out
+}
+
+// ParseNvidiaProcessesTable parses the `| Processes: |` table from standard `nvidia-smi` output keyed by GPU index.
+func ParseNvidiaProcessesTable(raw string) map[int][]GPUProcess {
+	out := map[int][]GPUProcess{}
+	inProcs := false
+	sc := bufio.NewScanner(strings.NewReader(raw))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if strings.Contains(line, "Processes:") {
+			inProcs = true
+			continue
+		}
+		if !inProcs || !strings.HasPrefix(line, "|") {
+			continue
+		}
+		inner := strings.TrimSpace(strings.Trim(line, "|"))
+		fields := strings.Fields(inner)
+		if len(fields) < 6 {
+			continue
+		}
+		idxVal, err := strconv.Atoi(fields[0])
+		if err != nil {
+			continue
+		}
+		pidVal, err := strconv.Atoi(fields[3])
+		if err != nil {
+			continue
+		}
+		typ := fields[4]
+		memTok := strings.TrimSuffix(fields[len(fields)-1], "MiB")
+		used := parseInt(memTok)
+		name := strings.Join(fields[5:len(fields)-1], " ")
+		out[idxVal] = append(out[idxVal], GPUProcess{PID: pidVal, Name: name, Type: typ, UsedMiB: used})
+	}
+	for k := range out {
+		sortGPUProcesses(out[k])
+	}
+	return out
+}
+
+func sortGPUProcessesMapStr(m map[string][]GPUProcess) {
+	for k := range m {
+		sortGPUProcesses(m[k])
+	}
+}
+
+func sortGPUProcesses(list []GPUProcess) {
+	for i := 0; i < len(list); i++ {
+		for j := i + 1; j < len(list); j++ {
+			if list[j].UsedMiB > list[i].UsedMiB {
+				list[i], list[j] = list[j], list[i]
+			}
+		}
+	}
 }
 
 // ParseNvidiaSMICSV parses --format=csv,noheader,nounits output from nvidia-smi.

@@ -283,13 +283,14 @@ func (h *Handler) HandleChatCompletions(w http.ResponseWriter, r *http.Request, 
 		spendMap = h.GetModelSpend(snap)
 	}
 	facts := router.RequestFacts{
-		Model:         publicModel,
-		AppName:       ident.AppName,
-		PayloadBytes:  int64(len(rawBody)),
-		ModelSpendUSD: spendMap,
-		HasMedia:      router.HasMedia(clientBody["messages"]),
-		HasTools:      router.HasTools(clientBody),
-		AllowedSet:    makeAllowedSet(ident.AllowedModels),
+		Model:           publicModel,
+		AppName:         ident.AppName,
+		PayloadBytes:    int64(len(rawBody)),
+		EstimatedTokens: router.EstimateTextTokens(clientBody),
+		ModelSpendUSD:   spendMap,
+		HasMedia:        router.HasMedia(clientBody["messages"]),
+		HasTools:        router.HasTools(clientBody),
+		AllowedSet:      makeAllowedSet(ident.AllowedModels),
 	}
 
 	dec, err := router.Plan(snap, h.adm, h.tel, facts)

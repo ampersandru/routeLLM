@@ -256,10 +256,12 @@ func (s *Server) handleListHelpersStatus(w http.ResponseWriter, r *http.Request,
 
 // HelperSystemInfo exposes a helper node's host CPU & memory metrics to Overview and System views.
 type HelperSystemInfo struct {
-	ID     string             `json:"id"`
-	Name   string             `json:"name"`
-	URL    string             `json:"url"`
-	System sysinfo.SystemInfo `json:"system"`
+	ID      string             `json:"id"`
+	Name    string             `json:"name"`
+	URL     string             `json:"url"`
+	Offline bool               `json:"offline,omitempty"`
+	Error   string             `json:"error,omitempty"`
+	System  sysinfo.SystemInfo `json:"system"`
 }
 
 func (s *Server) helperSystems(scope string) []HelperSystemInfo {
@@ -281,15 +283,18 @@ func (s *Server) helperSystems(scope string) []HelperSystemInfo {
 			continue
 		}
 		st := s.helpers.snaps[h.ID]
-		if st == nil || s.helpers.errors[h.ID] != "" {
-			continue
+		errStr := s.helpers.errors[h.ID]
+		info := HelperSystemInfo{
+			ID:      h.ID,
+			Name:    h.Name,
+			URL:     h.URL,
+			Offline: st == nil || errStr != "",
+			Error:   errStr,
 		}
-		out = append(out, HelperSystemInfo{
-			ID:     h.ID,
-			Name:   h.Name,
-			URL:    h.URL,
-			System: st.System,
-		})
+		if st != nil {
+			info.System = st.System
+		}
+		out = append(out, info)
 	}
 	return out
 }

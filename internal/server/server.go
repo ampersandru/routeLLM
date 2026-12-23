@@ -185,17 +185,34 @@ func (s *Server) sampleHardware(ctx context.Context) {
 				continue
 			}
 			hs := s.helpers.snaps[hn.ID]
-			if hs == nil || s.helpers.errors[hn.ID] != "" {
-				continue
-			}
-			for _, g := range hs.GPUs {
-				gc := g
-				gc.Name = "[" + hn.Name + "] " + gc.Name
-				if gc.UUID == "" {
-					gc.UUID = hn.ID + "-" + fmt.Sprintf("%d", gc.Index)
+			errStr := s.helpers.errors[hn.ID]
+			isOffline := hs == nil || errStr != ""
+			if hs != nil {
+				for _, g := range hs.GPUs {
+					gc := g
+					gc.Name = "[" + hn.Name + "] " + gc.Name
+					if gc.UUID == "" {
+						gc.UUID = hn.ID + "-" + fmt.Sprintf("%d", gc.Index)
+					}
+					if isOffline {
+						gc.Offline = true
+						gc.OfflineError = errStr
+						gc.UtilPct = 0
+						gc.PowerW = 0
+						gc.Processes = nil
+					} else {
+						hw.TotalPowerW += gc.PowerW
+					}
+					hw.GPUs = append(hw.GPUs, gc)
 				}
-				hw.GPUs = append(hw.GPUs, gc)
-				hw.TotalPowerW += gc.PowerW
+			} else {
+				hw.GPUs = append(hw.GPUs, sysinfo.GPUInfo{
+					Index:        0,
+					UUID:         hn.ID + "-offline",
+					Name:         "[" + hn.Name + "] GPU (offline)",
+					Offline:      true,
+					OfflineError: errStr,
+				})
 			}
 		}
 		s.helpers.mu.RUnlock()

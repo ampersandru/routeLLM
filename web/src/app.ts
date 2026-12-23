@@ -33,6 +33,7 @@ export class RouteLLMApp {
   private lastLatestReqID = '';
   private aiOpen = false;
   private aiBusy = false;
+  private aiSize: 'small' | 'large' | 'max' = (localStorage.getItem('routellm_ai_size') as 'small' | 'large' | 'max') || 'small';
   private aiModel = localStorage.getItem('routellm_ai_model') || '';
   private aiMessages: Array<{ role: 'user' | 'assistant'; content: string; tools?: string[]; backup?: string; steps?: Array<{ label: string; ok: boolean }> }> = [];
   private aiLiveSteps: Array<{ label: string; status: 'run' | 'ok' | 'err' }> = [];
@@ -60,7 +61,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.11.3';
+  private appVersion = '1.12.0';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
@@ -338,7 +339,16 @@ export class RouteLLMApp {
           <path d="M12 4.5c.8 4 2.5 5.7 6.5 6.5-4 .8-5.7 2.5-6.5 6.5-.8-4-2.5-5.7-6.5-6.5 4-.8 5.7-2.5 6.5-6.5Z"/>
           <path d="M18.5 3v3M17 4.5h3M5.5 16.5v3M4 18h3"/>
         </svg>`;
-        const popupHTML = this.aiOpen ? `<div class="ai-popup" id="ai-popup">
+        const enlargeIcon = this.aiSize === 'large'
+          ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`
+          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+        const maxIcon = this.aiSize === 'max'
+          ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="12" height="12" rx="1"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>`
+          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="1"/></svg>`;
+        const minIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+        const trashIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
+        const sizeCls = this.aiSize === 'max' ? ' max' : this.aiSize === 'large' ? ' large' : '';
+        const popupHTML = this.aiOpen ? `<div class="ai-popup${sizeCls}" id="ai-popup">
           <div class="ai-popup-head">
             <div class="row" style="gap:6px;flex:1;min-width:0;">
               <strong style="white-space:nowrap;">routeLLM AI</strong>
@@ -347,15 +357,17 @@ export class RouteLLMApp {
               </select>
             </div>
             <div class="row" style="gap:4px;">
-              <button class="btn sm" type="button" id="ai-clear-btn" title="Clear chat">Clear</button>
-              <button class="btn sm" type="button" id="ai-close-btn" title="Minimize" aria-label="Minimize">−</button>
+              <button class="btn sm ai-icon-btn" type="button" id="ai-enlarge-btn" title="${this.aiSize === 'large' ? 'Restore size' : 'Enlarge (2×)'}" aria-label="${this.aiSize === 'large' ? 'Restore size' : 'Enlarge'}">${enlargeIcon}</button>
+              <button class="btn sm ai-icon-btn" type="button" id="ai-max-btn" title="${this.aiSize === 'max' ? 'Restore size' : 'Maximize'}" aria-label="${this.aiSize === 'max' ? 'Restore size' : 'Maximize'}">${maxIcon}</button>
+              <button class="btn sm ai-icon-btn" type="button" id="ai-close-btn" title="Minimize" aria-label="Minimize">${minIcon}</button>
             </div>
           </div>
           <div class="ai-popup-msgs" id="ai-msgs">
             ${this.aiMessages.length ? this.aiMessages.map((m) => `<div class="ai-msg ${m.role}">${m.steps?.length ? `<div class="ai-steps" style="margin-bottom:6px;">${m.steps.map((s) => `<div class="ai-step-row ${s.ok ? 'ok' : 'err'}"><span>${s.ok ? '✓' : '✗'}</span><span>${esc(s.label)}</span></div>`).join('')}</div>` : ''}${m.role === 'assistant' ? renderMarkdown(m.content) : esc(m.content)}${(m.tools?.length || m.backup) ? `<div class="ai-msg-meta">${(m.tools || []).map((t) => `<span class="pill">${esc(t)}</span>`).join('')}${m.backup ? `<span class="pill ok">backup before edit: ${esc(m.backup)}</span>` : ''}</div>` : ''}</div>`).join('') : `<div class="muted" style="font-size:12px;">Ask anything about routeLLM stats, savings, health, GPUs, or request changes to aliases, rules, endpoints, models, groups, apps, or helpers. Mutating actions automatically create a backup <strong>before</strong> editing.<br><br>Runs internally as app <strong>routeLLM</strong> (no API key needed).</div>`}
             ${this.aiBusy ? `<div class="ai-msg assistant" style="width:92%;"><div class="ai-steps">${this.aiLiveSteps.length ? this.aiLiveSteps.map((s) => `<div class="ai-step-row ${s.status === 'ok' ? 'ok' : s.status === 'err' ? 'err' : ''}">${s.status === 'run' ? '<span class="ai-spinner"></span>' : `<span>${s.status === 'ok' ? '✓' : '✗'}</span>`}<span>${esc(s.label)}</span></div>`).join('') : `<div class="ai-step-row"><span class="ai-spinner"></span><span>Starting…</span></div>`}</div></div>` : ''}
           </div>
-          <form class="ai-popup-foot" id="ai-form">
+          <form class="ai-popup-foot" id="ai-form" style="align-items:center;">
+            <button class="btn sm ai-icon-btn" type="button" id="ai-clear-btn" title="Clear chat" aria-label="Clear chat">${trashIcon}</button>
             <textarea id="ai-input" placeholder="Ask routeLLM AI…" ${this.aiBusy ? 'disabled' : ''}></textarea>
             ${this.aiBusy ? `<button class="btn danger sm" type="button" id="ai-cancel-btn">Cancel</button>` : `<button class="btn primary sm" type="submit">Send</button>`}
           </form>
@@ -431,6 +443,16 @@ export class RouteLLMApp {
         if (msgs) msgs.scrollTop = msgs.scrollHeight;
         (this.root.querySelector('#ai-input') as HTMLTextAreaElement | null)?.focus();
       }
+    });
+    this.root.querySelector('#ai-enlarge-btn')?.addEventListener('click', () => {
+      this.aiSize = this.aiSize === 'large' ? 'small' : 'large';
+      localStorage.setItem('routellm_ai_size', this.aiSize);
+      void this.render();
+    });
+    this.root.querySelector('#ai-max-btn')?.addEventListener('click', () => {
+      this.aiSize = this.aiSize === 'max' ? 'small' : 'max';
+      localStorage.setItem('routellm_ai_size', this.aiSize);
+      void this.render();
     });
     this.root.querySelector('#ai-close-btn')?.addEventListener('click', () => { this.aiOpen = false; void this.render(); });
     this.root.querySelector('#ai-clear-btn')?.addEventListener('click', () => {
@@ -619,8 +641,8 @@ export class RouteLLMApp {
           const pPct = g.power_limit_w ? Math.min(100, Math.round((g.power_w / g.power_limit_w) * 100)) : 0;
           const tPct = Math.min(100, Math.round(((g.temp_c || 0) / 95) * 100));
           const tColor = g.temp_c >= 80 ? 'var(--red)' : g.temp_c >= 70 ? 'var(--yellow)' : 'var(--green)';
-          return `<div class="card">
-            <div class="space-between mb"><strong>${esc(g.name || 'GPU ' + g.index)}</strong><span class="pill">${g.temp_c}°C · ${Math.round(g.power_w || 0)}W</span></div>
+          return `<div class="card${g.offline ? ' card-offline' : ''}">
+            <div class="space-between mb"><strong>${esc(g.name || 'GPU ' + g.index)}</strong><span class="pill ${g.offline ? 'err' : ''}">${g.offline ? 'offline' : `${g.temp_c}°C · ${Math.round(g.power_w || 0)}W`}</span></div>
             <div class="space-between" style="font-size:11px;"><span class="muted">GPU Load</span><span class="mono">${g.util_pct}%</span></div>
             <div class="slot-bar"><div class="slot-fill" style="width:${g.util_pct || 0}%"></div></div>
             <div class="space-between" style="font-size:11px;"><span class="muted">Temp</span><span class="mono">${g.temp_c}°C</span></div>
@@ -644,8 +666,8 @@ export class RouteLLMApp {
           const hs = hh.system || {};
           const hMemPct = hs.mem_total_mib ? Math.round((hs.mem_used_mib / hs.mem_total_mib) * 100) : 0;
           const hCpuPct = Math.min(100, Math.round(hs.cpu_pct || 0));
-          return `<div class="card">
-            <div class="space-between mb"><strong>[${esc(hh.name)}] CPU & System Memory</strong><span class="pill">${hs.cpu_cores || '—'} cores</span></div>
+          return `<div class="card${hh.offline ? ' card-offline' : ''}">
+            <div class="space-between mb"><strong>[${esc(hh.name)}] CPU & System Memory</strong><span class="pill ${hh.offline ? 'err' : ''}">${hh.offline ? 'offline' : `${hs.cpu_cores || '—'} cores`}</span></div>
             <div class="space-between" style="font-size:11px;"><span class="muted">CPU Usage</span><span class="mono">${hs.cpu_pct != null ? hs.cpu_pct.toFixed(1) : '0.0'}%</span></div>
             <div class="slot-bar"><div class="slot-fill" style="width:${hCpuPct}%;background:var(--green)"></div></div>
             <div class="hero-sub mb">load ${hs.load_1 != null ? `${hs.load_1.toFixed(2)} / ${hs.load_5.toFixed(2)} / ${hs.load_15.toFixed(2)}` : '—'} · up ${fmtUptime(hs.uptime_sec || 0)}</div>
@@ -793,8 +815,8 @@ export class RouteLLMApp {
         const hs = hh.system || {};
         const hMemPct = hs.mem_total_mib ? Math.round((hs.mem_used_mib / hs.mem_total_mib) * 100) : 0;
         const hCpuPct = Math.min(100, Math.round(hs.cpu_pct || 0));
-        return `<div class="card">
-          <div class="space-between mb"><strong>[${esc(hh.name)}] CPU & System Memory</strong><span class="pill">${hs.cpu_cores || '—'} cores</span></div>
+        return `<div class="card${hh.offline ? ' card-offline' : ''}">
+          <div class="space-between mb"><strong>[${esc(hh.name)}] CPU & System Memory</strong><span class="pill ${hh.offline ? 'err' : ''}">${hh.offline ? 'offline' : `${hs.cpu_cores || '—'} cores`}</span></div>
           <div class="space-between" style="font-size:11px;"><span class="muted">CPU Usage</span><span class="mono">${hs.cpu_pct != null ? hs.cpu_pct.toFixed(1) : '0.0'}%</span></div>
           <div class="slot-bar"><div class="slot-fill" style="width:${hCpuPct}%;background:var(--green)"></div></div>
           <div class="hero-sub mb">load ${hs.load_1 != null ? `${hs.load_1.toFixed(2)} / ${hs.load_5.toFixed(2)} / ${hs.load_15.toFixed(2)}` : '—'} · up ${fmtUptime(hs.uptime_sec || 0)}</div>
@@ -808,10 +830,12 @@ export class RouteLLMApp {
         const pct = g.mem_total_mib ? Math.round((g.mem_used_mib / g.mem_total_mib) * 100) : 0;
         const pPct = g.power_limit_w ? Math.min(100, Math.round(((g.power_w || 0) / g.power_limit_w) * 100)) : 0;
         const smPct = Math.min(100, Math.round(((g.sm_clock_mhz || 0) / 3100) * 100));
-        return `<div class="card">
+        return `<div class="card${g.offline ? ' card-offline' : ''}">
           <div class="space-between">
             <strong>GPU ${g.index} · ${esc(g.name)}</strong>
-            <span class="pill ${g.temp_c >= 80 ? 'err' : g.temp_c >= 70 ? 'warn' : 'ok'}" title="Current: Gen${esc(g.pcie_gen || '?')} x${esc(g.pcie_width || '?')}${g.pcie_gen_max ? ` · Max: Gen${esc(g.pcie_gen_max)} x${esc(g.pcie_width_max || g.pcie_width || '?')}` : ''}">${g.temp_c}°C · PCIe Gen${esc(g.pcie_gen_max || g.pcie_gen || '?')} x${esc(g.pcie_width || g.pcie_width_max || '?')}</span>
+            ${g.offline
+              ? `<span class="pill err" title="${esc(g.offline_error || 'Helper unreachable')}">offline</span>`
+              : `<span class="pill ${g.temp_c >= 80 ? 'err' : g.temp_c >= 70 ? 'warn' : 'ok'}" title="Current: Gen${esc(g.pcie_gen || '?')} x${esc(g.pcie_width || '?')}${g.pcie_gen_max ? ` · Max: Gen${esc(g.pcie_gen_max)} x${esc(g.pcie_width_max || g.pcie_width || '?')}` : ''}">${g.temp_c}°C · PCIe Gen${esc(g.pcie_gen_max || g.pcie_gen || '?')} x${esc(g.pcie_width || g.pcie_width_max || '?')}</span>`}
           </div>
           <div class="grid-3 mt" style="gap:10px;">
             <div>
@@ -832,6 +856,19 @@ export class RouteLLMApp {
             <span class="mono">${(g.mem_used_mib / 1024).toFixed(1)} / ${(g.mem_total_mib / 1024).toFixed(1)} GiB (${(g.mem_free_mib / 1024).toFixed(1)} GiB free)</span>
           </div>
           <div class="slot-bar"><div class="slot-fill" style="width:${pct}%;background:var(--purple)"></div></div>
+          ${Array.isArray(g.processes) && g.processes.length ? `<div class="gpu-procs">
+            <div class="muted" style="font-size:10px;text-transform:uppercase;letter-spacing:0.06em;">VRAM Processes (${g.processes.length})</div>
+            ${g.processes.map((p: any) => {
+              const pName = String(p.name || 'process').split(/[\\/]/).pop() || String(p.name || 'process');
+              const pRatio = g.mem_total_mib ? Math.min(100, Math.round(((p.used_mib || 0) / g.mem_total_mib) * 100)) : 0;
+              const pMem = p.used_mib >= 1024 ? `${(p.used_mib / 1024).toFixed(1)} GiB` : `${p.used_mib || 0} MiB`;
+              return `<div class="gpu-proc-row">
+                <span class="gpu-proc-name" title="${esc(p.name || '')} (PID ${p.pid || '—'})">${esc(pName)} <span class="muted">(${p.pid || '—'})</span></span>
+                <div class="gpu-proc-bar"><div class="gpu-proc-fill" style="width:${pRatio}%;"></div></div>
+                <span class="gpu-proc-val">${esc(pMem)}</span>
+              </div>`;
+            }).join('')}
+          </div>` : ''}
           <div class="hero-sub">UUID: ${esc(g.uuid || '—')} · Bus: ${esc(g.pci_address || '—')}</div>
         </div>`;
       }).join('')}</div>` : `<div class="card mt"><div class="card-title">GPU Telemetry</div><p class="muted" style="margin:0;">${esc(cur.gpu_error || 'No nvidia-smi GPU data detected. Run routeLLM telemetryagent on your GPU host and point telemetry.agent_url to it below.')}</p></div>`}
@@ -1411,8 +1448,9 @@ export class RouteLLMApp {
         const buildVirtForm = (v: any) => `<form id="virt-form" class="grid-2">
           <div class="field"><label>Public Name</label><input id="v-name" required value="${esc(v.name || '')}" placeholder="LLM:custom" /></div>
           <div class="field"><label>Candidates (comma-separated ordered aliases)</label><input id="v-cands" required value="${esc((v.candidates || []).join(', '))}" placeholder="3090:instruct, 5060ti:instruct" /></div>
-          <div class="field"><label>Auto Max Bytes (never labeled tokens)</label><input id="v-bytes" type="number" value="${v.auto_max_bytes ?? 262144}" /></div>
-          <div class="field"><label>Description</label><input id="v-desc" value="${esc(v.description || '')}" /></div>
+          <div class="field"><label>Auto Max Bytes</label><input id="v-bytes" type="number" min="0" value="${v.auto_max_bytes ?? 0}" /><span class="muted" style="font-size:10px;">Raw HTTP JSON payload bytes (includes base64 images). 0 = unlimited.</span></div>
+          <div class="field"><label>Auto Max Tokens (est.)</label><input id="v-tokens" type="number" min="0" value="${v.auto_max_tokens ?? 0}" /><span class="muted" style="font-size:10px;">Text-only estimate (~4 chars/tok, ignores base64 images). 0 = unlimited.</span></div>
+          <div class="field" style="grid-column:1 / -1;"><label>Description</label><input id="v-desc" value="${esc(v.description || '')}" /></div>
           <div class="row" style="grid-column:1 / -1;">
             <label><input id="v-enabled" type="checkbox" ${v.enabled !== false ? 'checked' : ''} /> Enabled</label>
             <label><input id="v-queue" type="checkbox" ${v.queue_on_primary !== false ? 'checked' : ''} /> Queue on Primary</label>
@@ -1426,13 +1464,17 @@ export class RouteLLMApp {
         return `${ev && ev._isNew ? `<div class="card mb"><div class="card-title"><span>Add Virtual Model</span></div>${buildVirtForm(ev)}</div>` : ''}
       <div class="card mb">
         <div class="table-wrap"><table>
-          <thead><tr><th>Name</th><th>Candidates</th><th>Auto Max Bytes</th><th>Queue Primary</th><th>Status</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
+          <thead><tr><th>Name</th><th>Candidates</th><th>Overflow Limits</th><th>Queue Primary</th><th>Status</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
           <tbody>${virtuals.map((v: any) => {
             const isEd = ev && !ev._isNew && ev.id === v.id;
+            const limParts: string[] = [];
+            if (v.auto_max_bytes > 0) limParts.push(`${(v.auto_max_bytes || 0).toLocaleString()} B`);
+            if (v.auto_max_tokens > 0) limParts.push(`~${(v.auto_max_tokens || 0).toLocaleString()} tok`);
+            const limText = limParts.length ? limParts.join(' · ') : 'unlimited';
             return `<tr>
-              <td><strong>${esc(v.name)}</strong></td>
+              <td><strong>${esc(v.name)}</strong>${v.description ? `<div class="muted" style="font-size:10.5px;white-space:normal;">${esc(v.description)}</div>` : ''}</td>
               <td>${esc((v.candidates || []).join(' → '))}</td>
-              <td>${(v.auto_max_bytes || 0).toLocaleString()} B</td>
+              <td>${esc(limText)}</td>
               <td>${v.queue_on_primary ? 'yes' : 'no'}</td>
               <td><span class="pill ${v.enabled ? 'ok' : 'err'}">${v.enabled ? 'on' : 'off'}</span></td>
               ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-virt="${esc(v.id)}">Edit</button> <button class="btn sm danger" data-del-virt="${esc(v.id)}">Delete</button></div></td>` : ''}
@@ -3791,6 +3833,7 @@ export class RouteLLMApp {
         name: (this.root.querySelector('#v-name') as HTMLInputElement).value.trim(),
         candidates: csvList((this.root.querySelector('#v-cands') as HTMLInputElement).value),
         auto_max_bytes: Number((this.root.querySelector('#v-bytes') as HTMLInputElement).value) || 0,
+        auto_max_tokens: Number((this.root.querySelector('#v-tokens') as HTMLInputElement | null)?.value) || 0,
         description: (this.root.querySelector('#v-desc') as HTMLInputElement).value.trim(),
         enabled: (this.root.querySelector('#v-enabled') as HTMLInputElement).checked,
         queue_on_primary: (this.root.querySelector('#v-queue') as HTMLInputElement).checked,
@@ -4274,7 +4317,9 @@ function renderFlowChart(opts: {
   const stCls = opts.staticCls || '';
   const evals = Array.isArray(opts.evaluations) ? opts.evaluations : [];
   const chosenBase = String(opts.routedTo || '').split(' (')[0];
-  const rejected = evals.filter((e: any) => e && e.eligible === false && e.alias_name && e.alias_name !== chosenBase);
+  const chosenIdx = evals.findIndex((e: any) => e && e.alias_name === chosenBase);
+  // Only show a red X branch when a candidate BEFORE the chosen one was rejected/failed (or on retry/rule override).
+  const rejected = evals.filter((e: any, idx: number) => e && e.eligible === false && e.alias_name && e.alias_name !== chosenBase && (chosenIdx < 0 || idx < chosenIdx));
   const hasRuleOverride = opts.rules.length > 0 && evals.some((e: any) => String(e?.reason || '').startsWith('rule'));
   const hasBranch = rejected.length > 0 || opts.retryCount > 0 || hasRuleOverride;
 
