@@ -100,7 +100,8 @@ Know exactly why routeLLM routed a request a certain way in a simple visual flow
 ### Aliases & Virtual Models
 Define virtual models with ordered primary → overflow failover chains and pinned aliases mapped directly to `Model: ID (Upstream Model)`, with per-alias sampling defaults, Swift profiles, reasoning budgets, and Strata Experimental Speed Projection (`ESP`) badges. Save Alias profiles so you can quickly go back and forth on different models without having to edit every alias again
 
-<img width="1264" height="1148" alt="image" src="https://github.com/user-attachments/assets/bd20e46b-37ab-4792-a8e9-d18ed035c7ec" />
+<img width="1258" height="1179" alt="image" src="https://github.com/user-attachments/assets/db904b46-86b7-41c7-9852-655520107399" />
+
 
 ### routeLLM AI Chat
 Use one of your added models to ask routeLLM questions like "How much money have I saved in the past 20 days?" or "Update all aliases beginning in "Qwen4" with a Max Output Tokens of 32768 tokens" or "Create a rule when there is a Frigate request between 5pm and 8pm on Sundays, use the 5060ti group" 
