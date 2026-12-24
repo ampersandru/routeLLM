@@ -61,7 +61,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.12.0';
+  private appVersion = '1.13.2';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
@@ -106,6 +106,7 @@ export class RouteLLMApp {
     if (!raw) return null;
     if (raw === 'statistics') return 'stats';
     if (raw === 'rules' || raw === 'rule-engine') return 'simulator';
+    if (raw === 'models') return 'aliases';
     const valid = new Set(['overview', 'system', 'requests', 'stats', 'apps', 'endpoints', 'aliases', 'simulator', 'settings', 'audit']);
     if (valid.has(raw) || raw.startsWith('cs:')) return raw as Tab;
     return null;
@@ -200,8 +201,8 @@ export class RouteLLMApp {
       ['requests', 'Requests'],
       ['stats', 'Statistics'],
       ['apps', 'Apps & Keys'],
-      ['endpoints', 'Endpoints'],
-      ['aliases', 'Aliases & Virtual'],
+      ['endpoints', 'Endpoints & Groups'],
+      ['aliases', 'Models'],
       ['simulator', 'Rule Engine'],
       ['settings', 'Settings'],
       ['audit', 'Audit'],
@@ -781,12 +782,7 @@ export class RouteLLMApp {
         <div class="row">
           <strong>System & GPU Telemetry</strong>
           <span class="pill ${gpus.length ? 'ok' : 'warn'}">${gpus.length} GPU${gpus.length === 1 ? '' : 's'} · source=${esc(cur.source || tel.mode || 'disabled')}</span>
-        </div>
-        <div class="row">
-          ${['24h', '7d', '30d', '365d', 'all'].map((r) => `<button class="btn sm ${this.sysRange === r && !this.sysFrom ? 'primary' : ''}" data-sysrange="${r}">${r}</button>`).join('')}
-          <input id="sys-from" type="date" value="${esc(this.sysFrom || rangeDates(this.sysRange)[0])}" title="Custom from date" />
-          <input id="sys-to" type="date" value="${esc(this.sysTo || rangeDates(this.sysRange)[1])}" title="Custom to date" />
-          <button class="btn sm" id="sys-apply-dates">Apply</button>
+          <span class="muted" style="font-size:11px;">(precise last 24h)</span>
         </div>
       </div>
 
@@ -876,6 +872,12 @@ export class RouteLLMApp {
       <div class="grid-2 mt">
         <div class="card">
           <div class="card-title"><span>Electricity Cost (${esc(this.sysRange)})</span><div class="row"><span class="pill ok">${esc(ps.currency || '$')}${(ps.total_cost || 0).toFixed(3)}</span><button class="btn sm" id="toggle-power-settings">⚙ Settings</button></div></div>
+          <div class="row mb" style="gap:6px;flex-wrap:wrap;">
+            ${['24h', '7d', '30d', '365d', 'all'].map((r) => `<button class="btn sm ${this.sysRange === r && !this.sysFrom ? 'primary' : ''}" data-sysrange="${r}">${r}</button>`).join('')}
+            <input id="sys-from" type="date" value="${esc(this.sysFrom || rangeDates(this.sysRange)[0])}" title="Custom from date" />
+            <input id="sys-to" type="date" value="${esc(this.sysTo || rangeDates(this.sysRange)[1])}" title="Custom to date" />
+            <button class="btn sm" id="sys-apply-dates">Apply</button>
+          </div>
           <div class="hero-value" style="color:var(--green)">${esc(ps.currency || '$')}${(ps.total_cost || 0).toFixed(2)}</div>
           <div class="hero-sub">${(ps.total_kwh || 0).toFixed(4)} kWh across ${ps.sample_count || 0} samples · tz=${esc(ps.timezone || 'UTC')}</div>
           ${(ps.by_gpu || []).length ? `<div class="mt" style="padding-top:8px;border-top:1px solid var(--border);">
@@ -1272,18 +1274,18 @@ export class RouteLLMApp {
         <button class="btn primary sm" id="new-group-btn">+ Add Group</button>
       </div>
       ${(() => {
-        const buildGroupForm = (g: any) => `<form id="group-form" class="grid-3">
-          <div class="field"><label>ID</label><input id="g-id" required value="${esc(g.id || '')}" placeholder="embed" /></div>
-          <div class="field"><label>Name</label><input id="g-name" required value="${esc(g.name || '')}" /></div>
-          <div class="field"><label>Capacity (slots)</label><input id="g-cap" type="number" min="1" value="${g.capacity ?? 1}" /></div>
-          <div class="field"><label>Max Queue Global</label><input id="g-qglob" type="number" value="${g.max_queue_global ?? 32}" /></div>
-          <div class="field"><label>Max Queue Per App</label><input id="g-qapp" type="number" value="${g.max_queue_per_app ?? 16}" /></div>
-          <div class="field"><label>Queue Policy</label><select id="g-pol">
+        const buildGroupForm = (g: any) => `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Concurrency Group:</strong> Controls how many simultaneous requests can run on the endpoints assigned to it, plus queueing and circuit-breaker behavior. <em>Example:</em> Set <code>rtx3090</code> to capacity <code>1</code> so your 3090 processes one request at a time and queues or overflows the rest.</div><form id="group-form" class="grid-3">
+          <div class="field"><label>ID</label><input id="g-id" required value="${esc(g.id || '')}" placeholder="embed" title="Unique short identifier referenced by endpoints (e.g. rtx3090, rtx5060Ti, embed)." /></div>
+          <div class="field"><label>Name</label><input id="g-name" required value="${esc(g.name || '')}" title="Human-friendly name shown on dashboards and rule selectors." /></div>
+          <div class="field"><label>Capacity (slots)</label><input id="g-cap" type="number" min="1" value="${g.capacity ?? 1}" title="Maximum number of in-flight requests allowed at once on this group." /></div>
+          <div class="field"><label>Max Queue Global</label><input id="g-qglob" type="number" value="${g.max_queue_global ?? 32}" title="Maximum total requests waiting in queue across all apps before returning 503." /></div>
+          <div class="field"><label>Max Queue Per App</label><input id="g-qapp" type="number" value="${g.max_queue_per_app ?? 16}" title="Maximum queued requests allowed from any single app." /></div>
+          <div class="field"><label>Queue Policy</label><select id="g-pol" title="Ordering used when releasing queued requests: FIFO or weighted fairness across apps.">
             <option value="fifo" ${(g.queue_policy || 'fifo') === 'fifo' ? 'selected' : ''}>fifo</option>
             <option value="weighted" ${g.queue_policy === 'weighted' ? 'selected' : ''}>weighted (fairness)</option>
           </select></div>
-          <div class="field"><label>Circuit Fail Threshold</label><input id="g-cf" type="number" value="${g.circuit_fail_threshold ?? 3}" /></div>
-          <div class="field"><label>Circuit Cooldown (sec)</label><input id="g-cc" type="number" value="${g.circuit_cooldown_sec ?? 20}" /></div>
+          <div class="field"><label>Circuit Fail Threshold</label><input id="g-cf" type="number" value="${g.circuit_fail_threshold ?? 3}" title="Consecutive upstream failures required to open the circuit breaker and trigger failover." /></div>
+          <div class="field"><label>Circuit Cooldown (sec)</label><input id="g-cc" type="number" value="${g.circuit_cooldown_sec ?? 20}" title="Seconds to keep the circuit breaker open before probing the backend again." /></div>
           <div class="row" style="align-items:flex-end;padding-bottom:10px;">
             <button class="btn primary sm" type="submit">Save Group</button>
             <button class="btn sm" type="button" id="g-cancel">Cancel</button>
@@ -1313,21 +1315,21 @@ export class RouteLLMApp {
         </div>
       </div>
       ${(() => {
-        const buildEpForm = (item: any) => `<form id="ep-form" class="grid-3">
-          <div class="field"><label>ID</label><input id="ep-id" required value="${esc(item.id || '')}" placeholder="ep-custom" /></div>
-          <div class="field"><label>Name</label><input id="ep-name" required value="${esc(item.name || '')}" placeholder="My Backend" /></div>
-          <div class="field"><label>Base URL</label><input id="ep-url" required value="${esc(item.base_url || '')}" placeholder="http://192.168.29.235:18020/v1" /></div>
-          <div class="field"><label>Type / Adapter</label><select id="ep-adapter">
+        const buildEpForm = (item: any) => `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Endpoint:</strong> A backend inference server URL and API adapter assigned to a concurrency group. <em>Example:</em> Point <code>strata</code> at <code>http://192.168.29.235:18020/v1</code> using the OpenAI Compatible adapter in group <code>rtx3090</code>.</div><form id="ep-form" class="grid-3">
+          <div class="field"><label>ID</label><input id="ep-id" required value="${esc(item.id || '')}" placeholder="ep-custom" title="Unique endpoint ID referenced by Endpoint Models and logs." /></div>
+          <div class="field"><label>Name</label><input id="ep-name" required value="${esc(item.name || '')}" placeholder="My Backend" title="Friendly display name shown in dashboards and alerts." /></div>
+          <div class="field"><label>Base URL</label><input id="ep-url" required value="${esc(item.base_url || '')}" placeholder="http://192.168.29.235:18020/v1" title="Base HTTP URL of the backend inference server (include /v1 for OpenAI-compatible servers)." /></div>
+          <div class="field"><label>Type / Adapter</label><select id="ep-adapter" title="Protocol adapter used to proxy requests to this backend.">
             <option value="openai" ${!['embedding', 'rerank', 'passthrough'].includes(item.adapter) ? 'selected' : ''}>OpenAI Compatible</option>
             <option value="embedding" ${item.adapter === 'embedding' ? 'selected' : ''}>Embedding (llama.cpp / OpenAI)</option>
             <option value="rerank" ${item.adapter === 'rerank' ? 'selected' : ''}>Rerank (Hindsight / TEI)</option>
             <option value="passthrough" ${item.adapter === 'passthrough' ? 'selected' : ''}>Passthrough (decisions / custom)</option>
           </select></div>
-          <div class="field"><label>Concurrency Group</label><select id="ep-group">${groups.map((g) => `<option value="${esc(g.id)}" ${item.group_id === g.id ? 'selected' : ''}>${esc(g.id)} (${g.capacity})</option>`).join('')}</select></div>
-          <div class="field"><label>API Key (saved encrypted in DB — optional)</label><input id="ep-apikey" type="password" value="" placeholder="${item.has_api_key ? '•••••••• (saved; enter new to replace)' : 'Paste upstream API key here'}" /></div>
-          <div class="field"><label>API Key Ref fallback (env:VAR or file:/path)</label><input id="ep-keyref" value="${esc(item.api_key_ref || '')}" placeholder="optional fallback" /></div>
-          <div class="field" id="ep-vram-wrap" style="${item.require_vram_to_wake ? '' : 'display:none;'}"><label>Min Free VRAM MiB (wake guard)</label><input id="ep-vram" type="number" value="${item.min_free_vram_mib ?? 15360}" /></div>
-          <div class="field" id="ep-hc-min-wrap" style="${item.health_check_enabled ? '' : 'display:none;'}"><label>Health Check Interval (min)</label><input id="ep-hc-min" type="number" min="1" value="${item.health_check_min || 5}" /></div>
+          <div class="field"><label>Concurrency Group</label><select id="ep-group" title="Concurrency group that limits slots, queueing, and circuit breaking for this endpoint.">${groups.map((g) => `<option value="${esc(g.id)}" ${item.group_id === g.id ? 'selected' : ''}>${esc(g.id)} (${g.capacity})</option>`).join('')}</select></div>
+          <div class="field"><label>API Key (saved encrypted in DB — optional)</label><input id="ep-apikey" type="password" value="" placeholder="${item.has_api_key ? '•••••••• (saved; enter new to replace)' : 'Paste upstream API key here'}" title="Upstream bearer API key stored encrypted in SQLite (never returned in plaintext)." /></div>
+          <div class="field"><label>API Key Ref fallback (env:VAR or file:/path)</label><input id="ep-keyref" value="${esc(item.api_key_ref || '')}" placeholder="optional fallback" title="Optional env:VAR or file:/path fallback if no inline encrypted API key is saved." /></div>
+          <div class="field" id="ep-vram-wrap" style="${item.require_vram_to_wake ? '' : 'display:none;'}"><label>Min Free VRAM MiB (wake guard)</label><input id="ep-vram" type="number" value="${item.min_free_vram_mib ?? 15360}" title="Minimum free GPU VRAM (MiB) required before waking this secondary endpoint." /></div>
+          <div class="field" id="ep-hc-min-wrap" style="${item.health_check_enabled ? '' : 'display:none;'}"><label>Health Check Interval (min)</label><input id="ep-hc-min" type="number" min="1" value="${item.health_check_min || 5}" title="How often (in minutes) routeLLM probes this endpoint's health URL." /></div>
           <div class="field" id="ep-unload-path-wrap" style="${item.supports_unload ? '' : 'display:none;'}"><label>Unload Path</label><input id="ep-unload-path" value="${esc(item.unload_path || '')}" placeholder="/v1/unload" /></div>
           <div class="field" id="ep-unload-sec-wrap" style="${item.supports_unload ? '' : 'display:none;'}"><label>Unload Idle Time (sec)</label><input id="ep-unload-sec" type="number" min="0" value="${item.unload_idle_sec ?? 0}" placeholder="e.g. 300" /></div>
           <div class="row" style="align-items:flex-end;padding-bottom:10px;grid-column:1 / -1;">
@@ -1372,32 +1374,47 @@ export class RouteLLMApp {
         }).join('')}
       </div>`;
       })()}
+      ${this.discoverResult ? `<div class="card mt"><div class="card-title">Read-only Discovery Preview</div><div class="code-box">${esc(JSON.stringify(this.discoverResult, null, 2))}</div></div>` : ''}`;
+  }
 
-      <div class="space-between mt mb">
-        <strong>Models (${mods.length})</strong>
+  private async viewAliases(): Promise<string> {
+    const snap = await api('/api/v1/config');
+    this.cachedSnap = snap;
+    const isAdmin = this.user?.role === 'admin';
+    const eps: any[] = snap.endpoints || [];
+    const mods: any[] = snap.models || [];
+    const aliases: any[] = snap.aliases || [];
+    const virtuals: any[] = snap.virtual_models || [];
+    const em = this.editingModel;
+    const ev = this.editingVirtual;
+    const ea = this.editingAlias;
+
+    return `
+      <div class="space-between mb">
+        <strong>Endpoint Models (${mods.length})</strong>
         ${isAdmin ? `<button class="btn primary sm" id="new-mod-btn">+ Add Model</button>` : ''}
       </div>
       ${(() => {
-        const buildModForm = (m: any) => `<form id="mod-form" class="grid-3">
-          <div class="field"><label>ID</label><input id="mod-id" required value="${esc(m.id || '')}" /></div>
-          <div class="field"><label>Endpoint</label><select id="mod-ep">${eps.map((e) => `<option value="${esc(e.id)}" ${m.endpoint_id === e.id ? 'selected' : ''}>${esc(e.id)}</option>`).join('')}</select></div>
-          <div class="field"><label>Upstream Model ID (select or type)</label><input id="mod-up" list="mod-up-list" required value="${esc(m.upstream_model || '')}" placeholder="Detect or type model ID" /><datalist id="mod-up-list">${this.detectedModels.map((dm) => `<option value="${esc(dm.id)}"></option>`).join('')}</datalist></div>
-          <div class="field"><label>Display Name</label><input id="mod-disp" value="${esc(m.display_name || '')}" /></div>
-          <div class="field"><label>Context Window</label><input id="mod-ctx" type="number" required value="${m.context_window ?? 262144}" /></div>
-          <div class="field"><label>Max Output Tokens</label><input id="mod-out" type="number" required value="${m.max_output_tokens ?? 32768}" /></div>
-          <div class="field"><label>Price In ($/1M tokens)</label><input id="mod-pin" type="number" step="0.01" value="${m.price_in_per_mtok ?? 0}" /></div>
-          <div class="field"><label>Price Out ($/1M tokens)</label><input id="mod-pout" type="number" step="0.01" value="${m.price_out_per_mtok ?? 0}" /></div>
-          <div class="field" style="justify-content:center;"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input id="mod-bc-en" type="checkbox" ${m.billing_cycle_enabled ? 'checked' : ''} /> Enable Billing Cycle (cloud models)</label></div>
-          <div class="field mod-bc-field" style="${m.billing_cycle_enabled ? '' : 'display:none;'}"><label>Billing Reset Date (optional)</label><input id="mod-bdate" type="date" value="${esc(m.billing_reset_date || '')}" /></div>
-          <div class="field mod-bc-field" style="${m.billing_cycle_enabled ? '' : 'display:none;'}"><label>Billing Cycle Day (1–31)</label><input id="mod-bday" type="number" min="0" max="31" value="${m.billing_cycle_day ?? 1}" /></div>
+        const buildModForm = (m: any) => `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Endpoint Model:</strong> Maps a real upstream model served by an endpoint along with its context window, capabilities, and optional pricing. <em>Example:</em> Register <code>qwen3.8-flash-next</code> on endpoint <code>strata</code> with 262k context, vision + tools enabled, and $/1M rates for API savings.</div><form id="mod-form" class="grid-3">
+          <div class="field"><label>ID</label><input id="mod-id" required value="${esc(m.id || '')}" title="Unique model ID referenced by Aliases (e.g. strata, basalt, embed)." /></div>
+          <div class="field"><label>Endpoint</label><select id="mod-ep" title="Backend endpoint serving this upstream model.">${eps.map((e) => `<option value="${esc(e.id)}" ${m.endpoint_id === e.id ? 'selected' : ''}>${esc(e.id)}</option>`).join('')}</select></div>
+          <div class="field"><label>Upstream Model ID (select or type)</label><input id="mod-up" list="mod-up-list" required value="${esc(m.upstream_model || '')}" placeholder="Detect or type model ID" title="Exact model name expected by the upstream backend API." /><datalist id="mod-up-list">${this.detectedModels.map((dm) => `<option value="${esc(dm.id)}"></option>`).join('')}</datalist></div>
+          <div class="field"><label>Display Name</label><input id="mod-disp" value="${esc(m.display_name || '')}" title="Human-friendly label shown in dropdowns and tables." /></div>
+          <div class="field"><label>Context Window</label><input id="mod-ctx" type="number" required value="${m.context_window ?? 262144}" title="Maximum total context length (input + output tokens) supported by this model." /></div>
+          <div class="field"><label>Max Output Tokens</label><input id="mod-out" type="number" required value="${m.max_output_tokens ?? 32768}" title="Maximum output tokens the model can generate in a single response." /></div>
+          <div class="field"><label>Price In ($/1M tokens)</label><input id="mod-pin" type="number" step="0.01" value="${m.price_in_per_mtok ?? 0}" title="Comparable cloud API input cost per 1M tokens (used for Statistics savings and cost rules)." /></div>
+          <div class="field"><label>Price Out ($/1M tokens)</label><input id="mod-pout" type="number" step="0.01" value="${m.price_out_per_mtok ?? 0}" title="Comparable cloud API output cost per 1M tokens (used for Statistics savings and cost rules)." /></div>
+          <div class="field" style="justify-content:center;"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="Enable monthly billing cycle tracking (typically for paid cloud models)."><input id="mod-bc-en" type="checkbox" ${m.billing_cycle_enabled ? 'checked' : ''} /> Enable Billing Cycle (cloud models)</label></div>
+          <div class="field mod-bc-field" style="${m.billing_cycle_enabled ? '' : 'display:none;'}"><label>Billing Reset Date (optional)</label><input id="mod-bdate" type="date" value="${esc(m.billing_reset_date || '')}" title="Explicit start date (YYYY-MM-DD) for counting this model's current cycle spend." /></div>
+          <div class="field mod-bc-field" style="${m.billing_cycle_enabled ? '' : 'display:none;'}"><label>Billing Cycle Day (1–31)</label><input id="mod-bday" type="number" min="0" max="31" value="${m.billing_cycle_day ?? 1}" title="Day of the month when this model's spend counter resets (1 = 1st of each month)." /></div>
           <div class="space-between" style="grid-column:1 / -1;gap:12px;flex-wrap:wrap;">
             <div class="row" style="gap:10px;flex-wrap:wrap;">
-              <button class="btn sm" type="button" id="mod-detect-btn">Detect Models</button>
-              <label><input id="cap-text" type="checkbox" ${m.capabilities?.text !== false ? 'checked' : ''} /> Text</label>
-              <label><input id="cap-vision" type="checkbox" ${m.capabilities?.vision ? 'checked' : ''} /> Vision</label>
-              <label><input id="cap-tools" type="checkbox" ${m.capabilities?.tools ? 'checked' : ''} /> Tools</label>
-              <label><input id="cap-reason" type="checkbox" ${m.capabilities?.reasoning ? 'checked' : ''} /> Reasoning</label>
-              <label><input id="cap-struct" type="checkbox" ${m.capabilities?.structured_output ? 'checked' : ''} /> Structured</label>
+              <button class="btn sm" type="button" id="mod-detect-btn" title="Query the selected endpoint to auto-detect served model ID and context size.">Detect Models</button>
+              <label title="Supports standard text/chat completions."><input id="cap-text" type="checkbox" ${m.capabilities?.text !== false ? 'checked' : ''} /> Text</label>
+              <label title="Supports image/vision inputs (required when routing image requests)."><input id="cap-vision" type="checkbox" ${m.capabilities?.vision ? 'checked' : ''} /> Vision</label>
+              <label title="Supports OpenAI tool/function calling."><input id="cap-tools" type="checkbox" ${m.capabilities?.tools ? 'checked' : ''} /> Tools</label>
+              <label title="Supports thinking/reasoning output tokens."><input id="cap-reason" type="checkbox" ${m.capabilities?.reasoning ? 'checked' : ''} /> Reasoning</label>
+              <label title="Supports JSON schema / structured output mode."><input id="cap-struct" type="checkbox" ${m.capabilities?.structured_output ? 'checked' : ''} /> Structured</label>
             </div>
             <div class="row">
               <button class="btn primary sm" type="submit">Save Model</button>
@@ -1405,8 +1422,8 @@ export class RouteLLMApp {
             </div>
           </div>
         </form>`;
-        return `${em && em._isNew ? `<div class="card mb"><div class="card-title"><span>Add Model</span></div>${buildModForm(em)}</div>` : ''}
-      <div class="card">
+        return `${em && em._isNew ? `<div class="card mb"><div class="card-title"><span>Add Endpoint Model</span></div>${buildModForm(em)}</div>` : ''}
+      <div class="card mb">
         <div class="table-wrap"><table>
           <thead><tr><th>ID</th><th>Endpoint</th><th>Upstream Model</th><th>Context</th><th>Max Out</th><th>$/1M In / Out</th><th>Billing</th><th>Capabilities</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
           <tbody>${mods.map((m: any) => {
@@ -1426,37 +1443,24 @@ export class RouteLLMApp {
         </table></div>
       </div>`;
       })()}
-      ${this.discoverResult ? `<div class="card mt"><div class="card-title">Read-only Discovery Preview</div><div class="code-box">${esc(JSON.stringify(this.discoverResult, null, 2))}</div></div>` : ''}`;
-  }
 
-  private async viewAliases(): Promise<string> {
-    const snap = await api('/api/v1/config');
-    this.cachedSnap = snap;
-    const isAdmin = this.user?.role === 'admin';
-    const mods: any[] = snap.models || [];
-    const aliases: any[] = snap.aliases || [];
-    const virtuals: any[] = snap.virtual_models || [];
-    const ev = this.editingVirtual;
-    const ea = this.editingAlias;
-
-    return `
       <div class="space-between mb">
         <strong>Virtual Models (${virtuals.length})</strong>
         ${isAdmin ? `<button class="btn primary sm" id="new-virt-btn">+ Add Virtual Model</button>` : ''}
       </div>
       ${(() => {
-        const buildVirtForm = (v: any) => `<form id="virt-form" class="grid-2">
-          <div class="field"><label>Public Name</label><input id="v-name" required value="${esc(v.name || '')}" placeholder="LLM:custom" /></div>
-          <div class="field"><label>Candidates (comma-separated ordered aliases)</label><input id="v-cands" required value="${esc((v.candidates || []).join(', '))}" placeholder="3090:instruct, 5060ti:instruct" /></div>
-          <div class="field"><label>Auto Max Bytes</label><input id="v-bytes" type="number" min="0" value="${v.auto_max_bytes ?? 0}" /><span class="muted" style="font-size:10px;">Raw HTTP JSON payload bytes (includes base64 images). 0 = unlimited.</span></div>
-          <div class="field"><label>Auto Max Tokens (est.)</label><input id="v-tokens" type="number" min="0" value="${v.auto_max_tokens ?? 0}" /><span class="muted" style="font-size:10px;">Text-only estimate (~4 chars/tok, ignores base64 images). 0 = unlimited.</span></div>
-          <div class="field" style="grid-column:1 / -1;"><label>Description</label><input id="v-desc" value="${esc(v.description || '')}" /></div>
+        const buildVirtForm = (v: any) => `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Virtual Model:</strong> A single public model name that automatically routes across an ordered list of aliases with failover/overflow. <em>Example:</em> Apps call <code>LLM:vision</code>, which tries <code>3090:vision</code> first and overflows to <code>5060ti:vision</code> when busy or down.</div><form id="virt-form" class="grid-2">
+          <div class="field"><label>Public Name</label><input id="v-name" required value="${esc(v.name || '')}" placeholder="LLM:custom" title="Public model name apps send in API requests (e.g. LLM:thinking-tools)." /></div>
+          <div class="field"><label>Candidates (comma-separated ordered aliases)</label><input id="v-cands" required value="${esc((v.candidates || []).join(', '))}" placeholder="3090:instruct, 5060ti:instruct" title="Ordered list of alias names to try from primary to fallback." /></div>
+          <div class="field"><label>Auto Max Bytes</label><input id="v-bytes" type="number" min="0" value="${v.auto_max_bytes ?? 0}" title="Raw HTTP JSON payload size cutoff (bytes) for secondary candidates. Includes base64 images. 0 = unlimited." /><span class="muted" style="font-size:10px;">Raw HTTP JSON payload bytes (includes base64 images). 0 = unlimited.</span></div>
+          <div class="field"><label>Auto Max Tokens (est.)</label><input id="v-tokens" type="number" min="0" value="${v.auto_max_tokens ?? 0}" title="Estimated text-only prompt token cutoff (~4 chars/token, ignores base64 images) for secondary candidates. 0 = unlimited." /><span class="muted" style="font-size:10px;">Text-only estimate (~4 chars/tok, ignores base64 images). 0 = unlimited.</span></div>
+          <div class="field" style="grid-column:1 / -1;"><label>Description</label><input id="v-desc" value="${esc(v.description || '')}" title="Optional short note displayed underneath the virtual model name." /></div>
           <div class="row" style="grid-column:1 / -1;">
-            <label><input id="v-enabled" type="checkbox" ${v.enabled !== false ? 'checked' : ''} /> Enabled</label>
-            <label><input id="v-queue" type="checkbox" ${v.queue_on_primary !== false ? 'checked' : ''} /> Queue on Primary</label>
-            <label><input id="v-vis" type="checkbox" ${v.require_vision ? 'checked' : ''} /> Require Vision</label>
-            <label><input id="v-tools" type="checkbox" ${v.require_tools ? 'checked' : ''} /> Require Tools</label>
-            <label><input id="v-reason" type="checkbox" ${v.require_reasoning ? 'checked' : ''} /> Require Reasoning</label>
+            <label title="Allow clients to route requests to this virtual model."><input id="v-enabled" type="checkbox" ${v.enabled !== false ? 'checked' : ''} /> Enabled</label>
+            <label title="When all candidates are busy, wait in the primary candidate's queue instead of returning 503."><input id="v-queue" type="checkbox" ${v.queue_on_primary !== false ? 'checked' : ''} /> Queue on Primary</label>
+            <label title="Only consider candidate models with Vision capability enabled."><input id="v-vis" type="checkbox" ${v.require_vision ? 'checked' : ''} /> Require Vision</label>
+            <label title="Only consider candidate models with Tools capability enabled."><input id="v-tools" type="checkbox" ${v.require_tools ? 'checked' : ''} /> Require Tools</label>
+            <label title="Only consider candidate models with Reasoning capability enabled."><input id="v-reason" type="checkbox" ${v.require_reasoning ? 'checked' : ''} /> Require Reasoning</label>
             <button class="btn primary sm" type="submit">Save Virtual Model</button>
             <button class="btn sm" type="button" id="cancel-virt-btn">Cancel</button>
           </div>
@@ -1574,21 +1578,21 @@ export class RouteLLMApp {
             ...d,
             ...(Object.keys(ap).length ? ap : {}),
           }, null, 2);
-          return `<form id="alias-form" class="grid-3">
-            <div class="field"><label>Public Alias Name</label><input id="a-name" required value="${esc(item.name || '')}" placeholder="3090:custom" /></div>
-            <div class="field"><label>Model: ID (Upstream Model)</label><select id="a-model">${mods.map((m) => `<option value="${esc(m.id)}" ${item.model_id === m.id ? 'selected' : ''}>${esc(m.id)} (${esc(m.upstream_model)})</option>`).join('')}</select></div>
-            <div class="field"><label>Max Output Tokens</label><input id="a-maxout" type="number" value="${item.max_output_tokens ?? 16384}" /></div>
-            <div class="field"><label>Temperature</label><input id="a-temp" type="number" step="0.05" value="${d.temperature ?? 0.7}" /></div>
-            <div class="field"><label>Top P</label><input id="a-topp" type="number" step="0.05" value="${d.top_p ?? 0.8}" /></div>
-            <div class="field"><label>Reasoning Effort</label><select id="a-effort">
+          return `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Alias:</strong> A named preset bound directly to one Endpoint Model with custom sampling, reasoning, and output token settings. <em>Example:</em> Create <code>3090:thinking-coding</code> with <code>reasoning_effort=xhigh</code> and <code>max_output_tokens=65536</code>.</div><form id="alias-form" class="grid-3">
+            <div class="field"><label>Public Alias Name</label><input id="a-name" required value="${esc(item.name || '')}" placeholder="3090:custom" title="Public alias name clients can call directly or reference in Virtual Models." /></div>
+            <div class="field"><label>Model: ID (Upstream Model)</label><select id="a-model" title="Endpoint Model that serves requests sent to this alias.">${mods.map((m) => `<option value="${esc(m.id)}" ${item.model_id === m.id ? 'selected' : ''}>${esc(m.id)} (${esc(m.upstream_model)})</option>`).join('')}</select></div>
+            <div class="field"><label>Max Output Tokens</label><input id="a-maxout" type="number" value="${item.max_output_tokens ?? 16384}" title="Default max completion tokens (reasoning + answer combined)." /></div>
+            <div class="field"><label>Temperature</label><input id="a-temp" type="number" step="0.05" value="${d.temperature ?? 0.7}" title="Sampling randomness (lower = more deterministic, higher = more creative)." /></div>
+            <div class="field"><label>Top P</label><input id="a-topp" type="number" step="0.05" value="${d.top_p ?? 0.8}" title="Nucleus sampling probability cutoff (0.0–1.0)." /></div>
+            <div class="field"><label>Reasoning Effort</label><select id="a-effort" title="Reasoning effort passed to thinking-capable backends.">
               ${['none', 'low', 'medium', 'high', 'xhigh', 'max'].map((e) => `<option value="${e}" ${(d.reasoning_effort || 'none') === e ? 'selected' : ''}>${e}</option>`).join('')}
             </select></div>
-            <div class="field"><label>Reasoning Budget Tokens</label><input id="a-budget" type="number" value="${d.reasoning_budget_tokens ?? 0}" /></div>
-            <div class="field"><label>Presence Penalty</label><input id="a-pres" type="number" step="0.1" value="${d.presence_penalty ?? 0}" /></div>
-            <div class="field"><label>Top K</label><input id="a-topk" type="number" step="1" value="${d.top_k ?? ''}" placeholder="e.g. 20" /></div>
-            <div class="field"><label>Min P</label><input id="a-minp" type="number" step="0.01" value="${d.min_p ?? ''}" placeholder="e.g. 0.0" /></div>
-            <div class="field"><label>Repetition Penalty</label><input id="a-rep" type="number" step="0.05" value="${d.repetition_penalty ?? ''}" placeholder="e.g. 1.0" /></div>
-            <div class="field"><label>Additional Params Mode</label><select id="a-add-mode">
+            <div class="field"><label>Reasoning Budget Tokens</label><input id="a-budget" type="number" value="${d.reasoning_budget_tokens ?? 0}" title="Maximum tokens allocated to internal thinking/reasoning (0 = backend default)." /></div>
+            <div class="field"><label>Presence Penalty</label><input id="a-pres" type="number" step="0.1" value="${d.presence_penalty ?? 0}" title="Penalizes repeating tokens already present in the response." /></div>
+            <div class="field"><label>Top K</label><input id="a-topk" type="number" step="1" value="${d.top_k ?? ''}" placeholder="e.g. 20" title="Limits sampling to the top K most likely next tokens." /></div>
+            <div class="field"><label>Min P</label><input id="a-minp" type="number" step="0.01" value="${d.min_p ?? ''}" placeholder="e.g. 0.0" title="Minimum probability relative to the top token to remain eligible." /></div>
+            <div class="field"><label>Repetition Penalty</label><input id="a-rep" type="number" step="0.05" value="${d.repetition_penalty ?? ''}" placeholder="e.g. 1.0" title="Multiplicative penalty for repeating recent tokens (1.0 = off)." /></div>
+            <div class="field"><label>Additional Params Mode</label><select id="a-add-mode" title="Defaults let client request values win; Override enforces alias values.">
               <option value="defaults" ${(item.additional_params_mode || 'defaults') === 'defaults' ? 'selected' : ''}>Defaults (client values win)</option>
               <option value="override" ${item.additional_params_mode === 'override' ? 'selected' : ''}>Enforced override (alias values win)</option>
             </select></div>
@@ -1933,7 +1937,10 @@ export class RouteLLMApp {
         body: () => `<form id="sec-sto-form" class="grid-3">
           <div class="field"><label>Session TTL (hours)</label><input id="ss-ttl" type="number" value="${sec.session_ttl_hours ?? 24}" /></div>
           <div class="field"><label>Trusted Proxy CIDRs (CSV)</label><input id="ss-cidrs" value="${esc((sec.trusted_proxy_cidrs || []).join(', '))}" /></div>
-          <div class="field"><label>Retention Days</label><input id="st-ret" type="number" value="${sto.retention_days ?? 90}" /></div>
+          <div class="field"><label>Request History Retention</label><select id="st-req-ret" title="How long raw request rows are kept. Older raw rows are purged, while overall token counts, costs, and breakdown statistics remain safely preserved in historic hourly rollups.">
+            ${[[24,'24 hours'],[168,'1 week'],[720,'1 month'],[2160,'3 months'],[4320,'6 months'],[8760,'1 year'],[0,'All (no purge)']].map(([h, lbl]) => `<option value="${h}" ${(sto.request_retention_hours ?? 0) === h ? 'selected' : ''}>${lbl}</option>`).join('')}
+          </select></div>
+          <div class="field"><label>Retention Days (fallback)</label><input id="st-ret" type="number" value="${sto.retention_days ?? 90}" title="Fallback retention in days when Request History Retention is set to All." /></div>
           <div class="field"><label>Max Requests</label><input id="st-maxr" type="number" value="${sto.max_requests ?? 500000}" /></div>
           <div class="field"><label>Checkpoint Interval (sec)</label><input id="st-cp" type="number" value="${sto.checkpoint_interval_sec ?? 60}" /></div>
           <div class="field"><label>Backup Dir</label><input id="st-bdir" value="${esc(sto.backup_dir || '/data/backups')}" /></div>
@@ -2089,32 +2096,35 @@ export class RouteLLMApp {
           </div>
         </div>
         <form id="backup-cfg-form" class="row mb" style="gap:12px;flex-wrap:wrap;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);">
-          <label><input id="bk-auto-en" type="checkbox" ${sto.auto_backup_enabled ? 'checked' : ''} /> Auto-backup</label>
-          <label class="muted">Schedule: <select id="bk-sched">
+          <label title="Automatically create scheduled full DB + JSON config backups."><input id="bk-auto-en" type="checkbox" ${sto.auto_backup_enabled ? 'checked' : ''} /> Auto-backup</label>
+          <label class="muted">Schedule: <select id="bk-sched" title="How often auto-backups run.">
             <option value="hourly" ${(sto.auto_backup_schedule || 'daily') === 'hourly' ? 'selected' : ''}>Hourly</option>
             <option value="daily" ${(sto.auto_backup_schedule || 'daily') === 'daily' ? 'selected' : ''}>Daily</option>
             <option value="weekly" ${(sto.auto_backup_schedule || 'daily') === 'weekly' ? 'selected' : ''}>Weekly</option>
           </select></label>
-          <label class="muted">Time: <input id="bk-time" type="time" value="${esc(sto.auto_backup_time || '03:00')}" /></label>
-          <label class="muted">Keep max: <input id="bk-keep" type="number" min="0" max="500" value="${sto.backup_keep_count ?? 20}" style="width:72px;" /> <span style="font-size:10px;">(0 = all)</span></label>
+          <label class="muted">Time: <input id="bk-time" type="time" value="${esc(sto.auto_backup_time || '03:00')}" title="Time of day to run daily/weekly auto-backups." /></label>
+          <label class="muted">Keep max (auto only): <input id="bk-keep" type="number" min="0" max="500" value="${sto.backup_keep_count ?? 20}" style="width:72px;" title="Maximum number of auto-backups to retain (0 = unlimited). User config-edit, AI, and manual backups are never auto-deleted." /> <span style="font-size:10px;">(0 = all)</span></label>
           <button class="btn primary sm" type="submit">Save Backup Policy</button>
         </form>
         <div class="table-wrap"><table>
-          <thead><tr><th>Filename</th><th>Type</th><th>Size</th><th>Created</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Filename</th><th>Type</th><th>Format</th><th>Size</th><th>Created</th><th>Actions</th></tr></thead>
           <tbody>${backupItems.length ? backupItems.map((b: any) => {
             const mb = b.size_bytes >= 1048576 ? `${(b.size_bytes / 1048576).toFixed(2)} MB` : `${Math.round((b.size_bytes || 0) / 1024)} KB`;
             const kindCls = b.kind === 'auto' ? 'ok' : b.kind === 'ai' ? 'accent' : b.kind === 'config-edit' ? 'warn' : '';
+            const fmt = (b.format || (String(b.name).endsWith('.json') ? 'json' : 'db')).toUpperCase();
             return `<tr>
               <td class="mono">${esc(b.name)}</td>
               <td><span class="pill ${kindCls}">${esc(b.kind || 'legacy')}</span></td>
+              <td><span class="pill">${fmt === 'JSON' ? 'Config' : 'DB'}</span></td>
               <td class="mono">${mb}</td>
               <td>${esc(shortDate(b.modified_at))} ${esc(shortTime(b.modified_at))}</td>
               <td><div class="row">
+                <a class="btn sm" href="/api/v1/backups/download/${encodeURIComponent(b.name)}" download="${esc(b.name)}">Download</a>
                 <button class="btn sm" type="button" data-restore-backup="${esc(b.name)}">Restore</button>
                 <button class="btn sm danger" type="button" data-del-backup="${esc(b.name)}">Delete</button>
               </div></td>
             </tr>`;
-          }).join('') : `<tr><td colspan="5" class="muted">No backups found yet. Click <strong>Create Backup</strong> to save one.</td></tr>`}</tbody>
+          }).join('') : `<tr><td colspan="6" class="muted">No backups found yet. Click <strong>Create Backup</strong> to save one.</td></tr>`}</tbody>
         </table></div>`,
       },
       {
@@ -3059,8 +3069,17 @@ export class RouteLLMApp {
         cookie_secure: (this.root.querySelector('#ss-csec') as HTMLInputElement).checked,
         trusted_header_sso: (this.root.querySelector('#ss-th') as HTMLInputElement).checked,
       };
+      const newReqRet = Number((this.root.querySelector('#st-req-ret') as HTMLSelectElement | null)?.value) || 0;
+      const prevReqRet = Number(snap.storage?.request_retention_hours ?? 0);
+      if (newReqRet > 0 && newReqRet !== prevReqRet) {
+        const lbl = (this.root.querySelector('#st-req-ret') as HTMLSelectElement)?.selectedOptions?.[0]?.text || `${newReqRet}h`;
+        if (!confirm(`Changing Request History Retention to "${lbl}" will permanently purge older raw request rows.\n\nOverall token counts, requests, and frozen costs will remain safely preserved in historic hourly rollups.\n\nContinue?`)) {
+          return;
+        }
+      }
       snap.storage = {
         ...(snap.storage || {}),
+        request_retention_hours: newReqRet,
         retention_days: Number((this.root.querySelector('#st-ret') as HTMLInputElement).value) || 90,
         max_requests: Number((this.root.querySelector('#st-maxr') as HTMLInputElement).value) || 500000,
         checkpoint_interval_sec: Number((this.root.querySelector('#st-cp') as HTMLInputElement).value) || 60,

@@ -57,6 +57,10 @@ type Server struct {
 	spendAt    time.Time
 	spendVer   int64
 	spendCache map[string]float64
+	hwPrevMu   sync.Mutex
+	hwPrevAt   time.Time
+	hwPrevW    float64
+	hwPrevGPUs []sysinfo.GPUInfo
 }
 
 func New(st *store.Store, initial *config.Snapshot, keySecret []byte, version string) (*Server, error) {
@@ -92,6 +96,40 @@ func New(st *store.Store, initial *config.Snapshot, keySecret []byte, version st
 	s.px.OnTokenUsage = func(appID string, totalTokens int64) {
 		s.appRL.RecordTokens(appID, totalTokens)
 	}
+	s.px.OnRequestRecorded = func(rec proxy.RequestRecord) {
+		snap := s.snap.Load()
+		var pIn, pOut float64
+		mdl := rec.UpstreamModel
+		if mdl == "" {
+			mdl = rec.PublicModel
+		}
+		if snap != nil {
+			for _, m := range snap.Models {
+				if m.UpstreamModel == mdl || m.ID == mdl {
+					pIn = m.PriceInPerMTok
+					pOut = m.PriceOutPerMTok
+					break
+				}
+			}
+		}
+		var inT, caT, outT int64
+		if rec.InputTokens != nil {
+			inT = int64(*rec.InputTokens)
+		}
+		if rec.CachedTokens != nil {
+			caT = int64(*rec.CachedTokens)
+		}
+		if rec.OutputTokens != nil {
+			outT = int64(*rec.OutputTokens)
+		}
+		go func() {
+			_ = s.store.AddStatsHourlyDelta(
+				rec.StartedAt, rec.StatusClass, rec.State,
+				rec.AppName, rec.EndpointID, rec.VirtualModel, rec.ResolvedAlias, mdl,
+				inT, caT, outT, pIn, pOut,
+			)
+		}()
+	}
 	s.px.GetModelSpend = s.cachedModelSpendUSD
 	if IsHelperMode() {
 		s.registerHelperRoutes()
@@ -116,9 +154,23 @@ func (s *Server) StartBackgroundJobs(ctx context.Context) {
 	if IsHelperMode() {
 		return
 	}
+	log.Printf("[startup] starting background jobs (version=%s, policy_v=%d)", s.version, s.snap.Load().Version)
 	s.startEndpointHealthLoop(ctx)
-	// Take initial hardware sample immediately so Overview & System have real data right away.
-	s.sampleHardware(ctx)
+	// Run historic rollups asynchronously so HTTP listening is never blocked.
+	go func() {
+		snap := s.snap.Load()
+		log.Printf("[startup] checking power_hourly backfill...")
+		if err := s.store.BackfillPowerHourlyIfEmpty(snap.Power); err != nil {
+			log.Printf("[startup] power_hourly backfill error: %v", err)
+		}
+		log.Printf("[startup] checking stats_hourly backfill...")
+		if err := s.store.BackfillStatsHourlyIfEmpty(snap); err != nil {
+			log.Printf("[startup] stats_hourly backfill error: %v", err)
+		}
+		log.Printf("[startup] backfill checks complete")
+	}()
+	// Take initial hardware sample asynchronously so startup never stalls on slow nvidia-smi/helpers.
+	go s.sampleHardware(ctx)
 	go func() {
 		telTicker := time.NewTicker(10 * time.Second)
 		hwTicker := time.NewTicker(30 * time.Second)
@@ -139,8 +191,16 @@ func (s *Server) StartBackgroundJobs(ctx context.Context) {
 				s.sampleHardware(ctx)
 			case <-cpTicker.C:
 				_ = s.store.Checkpoint()
-				if days := s.snap.Load().Storage.RetentionDays; days > 0 {
-					_, _ = s.store.Prune(days)
+				st := s.snap.Load().Storage
+				if st.RequestRetentionHours > 0 {
+					if n, err := s.store.PruneRequestsByHours(st.RequestRetentionHours); err == nil && n > 0 {
+						log.Printf("[prune] removed %d raw requests older than %dh (stats_hourly preserved)", n, st.RequestRetentionHours)
+					}
+				} else if st.RetentionDays > 0 {
+					_, _ = s.store.Prune(st.RetentionDays)
+				}
+				if n, err := s.store.PruneHardwareSamples24h(); err == nil && n > 0 {
+					log.Printf("[prune] removed %d hardware_samples older than 24h (power_hourly preserved)", n)
 				}
 				s.maybeAutoBackup(ctx)
 			}
@@ -225,7 +285,23 @@ func (s *Server) sampleHardware(ctx context.Context) {
 			}
 		}
 	}
-	gpusJSON, _ := json.Marshal(hw.GPUs)
+	// Strip volatile/process fields before persisting hardware_samples so DB stays compact.
+	slimGPUs := make([]map[string]any, 0, len(hw.GPUs))
+	for _, g := range hw.GPUs {
+		if g.Offline {
+			continue
+		}
+		slimGPUs = append(slimGPUs, map[string]any{
+			"uuid":          g.UUID,
+			"name":          g.Name,
+			"power_w":       g.PowerW,
+			"temp_c":        g.TempC,
+			"util_pct":      g.UtilPct,
+			"mem_used_mib":  g.MemUsedMiB,
+			"mem_total_mib": g.MemTotalMiB,
+		})
+	}
+	gpusJSON, _ := json.Marshal(slimGPUs)
 	_ = s.store.RecordHardwareSample(sysinfo.HardwareSample{
 		SampledAt:   hw.ObservedAt,
 		TotalPowerW: hw.TotalPowerW,
@@ -234,6 +310,38 @@ func (s *Server) sampleHardware(ctx context.Context) {
 		MemTotalMiB: hw.System.MemTotalMiB,
 		GPUsJSON:    string(gpusJSON),
 	})
+	// Integrate incremental kWh & FROZEN cost into power_hourly using the active rate right now.
+	s.hwPrevMu.Lock()
+	prevAt, prevW, prevGPUs := s.hwPrevAt, s.hwPrevW, s.hwPrevGPUs
+	s.hwPrevAt = hw.ObservedAt
+	s.hwPrevW = hw.TotalPowerW
+	s.hwPrevGPUs = hw.GPUs
+	s.hwPrevMu.Unlock()
+	if !prevAt.IsZero() {
+		dt := hw.ObservedAt.Sub(prevAt).Hours()
+		if dt > 0 && dt <= 0.25 {
+			pCfg := s.snap.Load().Power
+			tier, rate := sysinfo.LookupRate(pCfg, prevAt)
+			avgW := (prevW + hw.TotalPowerW) / 2.0
+			dKWh := (avgW / 1000.0) * dt
+			dCost := dKWh * rate
+			gd := map[string]store.GPUHourlyEntry{}
+			for _, g := range prevGPUs {
+				if g.Offline {
+					continue
+				}
+				gk := (g.PowerW / 1000.0) * dt
+				gd[g.UUID] = store.GPUHourlyEntry{
+					Name:    g.Name,
+					KWh:     gk,
+					Cost:    gk * rate,
+					PowerW:  g.PowerW,
+					Samples: 1,
+				}
+			}
+			_ = s.store.AddPowerHourlyDelta(prevAt, dKWh, dCost, hw.TotalPowerW, tier, rate, gd)
+		}
+	}
 }
 
 func (s *Server) fetchAgentSysinfo(ctx context.Context, cfg config.TelemetryConfig) (sysinfo.Snapshot, error) {
@@ -377,6 +485,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/endpoints/{id}/unload", s.requireSession(true, s.handleUnloadEndpoint))
 	s.mux.HandleFunc("GET /api/v1/audit", s.requireSession(false, s.handleListAudit))
 	s.mux.HandleFunc("GET /api/v1/backups", s.requireSession(true, s.handleListBackups))
+	s.mux.HandleFunc("GET /api/v1/backups/download/{name}", s.requireSession(true, s.handleDownloadBackup))
 	s.mux.HandleFunc("POST /api/v1/backup", s.requireSession(true, s.handleBackup))
 	s.mux.HandleFunc("POST /api/v1/backups/restore", s.requireSession(true, s.handleRestoreBackup))
 	s.mux.HandleFunc("DELETE /api/v1/backups/{name}", s.requireSession(true, s.handleDeleteBackup))
@@ -817,8 +926,14 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request, sess store
 			from = ""
 		}
 	}
-	samples, _ := s.store.QueryHardwareSamples(from, to, 5000)
-	powerSum := sysinfo.ComputePowerSummary(samples, snap.Power)
+	// CPU / Memory / GPU sparklines are always precise for the last 24 hours.
+	last24From := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
+	samples, _ := s.store.QueryHardwareSamples(last24From, "", 3000)
+	// Electricity cost uses frozen power_hourly rollups across the selected timeframe.
+	powerSum, hrCnt, _ := s.store.ComputePowerSummaryFromHourly(from, to, snap.Power)
+	if hrCnt == 0 {
+		powerSum = sysinfo.ComputePowerSummary(samples, snap.Power)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"current":       s.lastSys.Load(),
 		"helpers":       s.helperSystems("system"),
@@ -956,74 +1071,69 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, sess store.
 			f.From = time.Now().UTC().AddDate(-1, 0, 0).Format(time.RFC3339)
 		}
 	}
-	sum, err := s.store.ComputeStats(f)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
 	snap := s.snap.Load()
-	// Build per-model pricing map keyed by both UpstreamModel and Model ID.
-	type pricePair struct {
-		in, out float64
-		label   string
-	}
-	prices := map[string]pricePair{}
-	for _, m := range snap.Models {
-		lbl := m.UpstreamModel
-		if lbl == "" {
-			lbl = m.ID
+	sum, epSavings, hrRows, err := s.store.ComputeStatsFromHourly(f, snap)
+	if err != nil || hrRows == 0 {
+		// Fall back to raw requests table if stats_hourly hasn't finished backfilling yet.
+		rawSum, rawErr := s.store.ComputeStats(f)
+		if rawErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": rawErr.Error()})
+			return
 		}
-		pp := pricePair{in: m.PriceInPerMTok, out: m.PriceOutPerMTok, label: lbl}
-		if m.UpstreamModel != "" {
-			prices[m.UpstreamModel] = pp
-		}
-		prices[m.ID] = pp
-	}
-	type modelSaving struct {
-		Key             string  `json:"key"`
-		Requests        int64   `json:"requests"`
-		InputTokens     int64   `json:"input_tokens"`
-		OutputTokens    int64   `json:"output_tokens"`
-		PriceInPerMTok  float64 `json:"price_in_per_mtok"`
-		PriceOutPerMTok float64 `json:"price_out_per_mtok"`
-		SavingsUSD      float64 `json:"savings_usd"`
-	}
-	savMap := map[string]*modelSaving{}
-	var totalSavings float64
-	for _, g := range sum.ByModel {
-		key := g.Key
-		if key == "" {
-			continue
-		}
-		pp := prices[key]
-		lbl := key
-		if pp.label != "" {
-			lbl = pp.label
-		}
-		sUSD := (float64(g.InputTokens)/1_000_000)*pp.in + (float64(g.OutputTokens)/1_000_000)*pp.out
-		totalSavings += sUSD
-		ms, exists := savMap[lbl]
-		if !exists {
-			ms = &modelSaving{
-				Key:             lbl,
-				PriceInPerMTok:  pp.in,
-				PriceOutPerMTok: pp.out,
+		sum = rawSum
+		prices := map[string]struct {
+			in, out float64
+			label   string
+		}{}
+		for _, m := range snap.Models {
+			lbl := m.UpstreamModel
+			if lbl == "" {
+				lbl = m.ID
 			}
-			savMap[lbl] = ms
+			pp := struct {
+				in, out float64
+				label   string
+			}{in: m.PriceInPerMTok, out: m.PriceOutPerMTok, label: lbl}
+			if m.UpstreamModel != "" {
+				prices[m.UpstreamModel] = pp
+			}
+			prices[m.ID] = pp
 		}
-		ms.Requests += g.Requests
-		ms.InputTokens += g.InputTokens
-		ms.OutputTokens += g.OutputTokens
-		ms.SavingsUSD += sUSD
+		savMap := map[string]*store.ModelSavingSummary{}
+		var totalSavings float64
+		for _, g := range sum.ByModel {
+			if g.Key == "" {
+				continue
+			}
+			pp := prices[g.Key]
+			lbl := g.Key
+			if pp.label != "" {
+				lbl = pp.label
+			}
+			sUSD := (float64(g.InputTokens)/1_000_000)*pp.in + (float64(g.OutputTokens)/1_000_000)*pp.out
+			totalSavings += sUSD
+			ms, exists := savMap[lbl]
+			if !exists {
+				ms = &store.ModelSavingSummary{Key: lbl, PriceInPerMTok: pp.in, PriceOutPerMTok: pp.out}
+				savMap[lbl] = ms
+			}
+			ms.Requests += g.Requests
+			ms.InputTokens += g.InputTokens
+			ms.OutputTokens += g.OutputTokens
+			ms.SavingsUSD += sUSD
+		}
+		epSavings = make([]store.ModelSavingSummary, 0, len(savMap))
+		for _, v := range savMap {
+			epSavings = append(epSavings, *v)
+		}
+		sum.EstimatedCostUSD = totalSavings
 	}
-	epSavings := make([]modelSaving, 0, len(savMap))
-	for _, v := range savMap {
-		epSavings = append(epSavings, *v)
-	}
-	sum.EstimatedCostUSD = totalSavings
 
-	hwSamples, _ := s.store.QueryHardwareSamples(f.From, f.To, 5000)
-	powerSum := sysinfo.ComputePowerSummary(hwSamples, snap.Power)
+	powerSum, hrCnt, _ := s.store.ComputePowerSummaryFromHourly(f.From, f.To, snap.Power)
+	if hrCnt == 0 {
+		hwSamples, _ := s.store.QueryHardwareSamples(f.From, f.To, 3000)
+		powerSum = sysinfo.ComputePowerSummary(hwSamples, snap.Power)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"total_requests":      sum.TotalRequests,
@@ -1363,9 +1473,9 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request, sess st
 			body.Snapshot.MCP.Token = prevSnap.MCP.Token
 		}
 	}
-	// Create an automatic backup before persisting manual configuration edits.
-	if bName, bErr := s.createBackup(r.Context(), "config-edit", ""); bErr != nil {
-		log.Printf("pre-save backup failed: %v", bErr)
+	// Create a lightweight config-only JSON backup before persisting manual configuration edits.
+	if bName, bErr := s.createConfigBackup("config-edit", ""); bErr != nil {
+		log.Printf("pre-save config backup failed: %v", bErr)
 	} else {
 		log.Printf("pre-save config backup created: %s", bName)
 	}
@@ -1382,6 +1492,13 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request, sess st
 	s.adm.Reconfigure(saved.Groups)
 	s.tel.UpdateConfig(saved.Telemetry)
 	s.store.AddAudit(sess.Username, "config.update", "config", strconv.FormatInt(saved.Version, 10), "Updated config snapshot: "+body.Note, nil)
+	if saved.Storage.RequestRetentionHours > 0 && saved.Storage.RequestRetentionHours != prevSnap.Storage.RequestRetentionHours {
+		go func(hrs int) {
+			if n, err := s.store.PruneRequestsByHours(hrs); err == nil {
+				log.Printf("[prune] request retention changed to %dh: purged %d raw requests (stats_hourly preserved)", hrs, n)
+			}
+		}(saved.Storage.RequestRetentionHours)
+	}
 	writeJSON(w, http.StatusOK, s.sanitizeSnapshotForAPI(saved))
 }
 

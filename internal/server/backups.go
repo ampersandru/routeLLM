@@ -12,12 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/routellm/routellm/internal/config"
 	"github.com/routellm/routellm/internal/store"
 )
 
 type backupEntry struct {
 	Name       string `json:"name"`
-	Kind       string `json:"kind"` // manual | auto | ai | config-edit | pre-restore | legacy
+	Kind       string `json:"kind"`   // manual | auto | ai | config-edit | pre-restore | legacy
+	Format     string `json:"format"` // db | json
 	SizeBytes  int64  `json:"size_bytes"`
 	ModifiedAt string `json:"modified_at"`
 }
@@ -46,7 +48,9 @@ func sanitizeBackupReason(reason string) string {
 }
 
 func parseBackupKind(name string) string {
-	low := strings.ToLower(strings.TrimSuffix(name, ".db"))
+	low := strings.ToLower(name)
+	low = strings.TrimSuffix(low, ".db")
+	low = strings.TrimSuffix(low, ".json")
 	for _, k := range []string{"config-edit", "pre-restore", "auto", "manual", "ai"} {
 		if strings.Contains(low, "-"+k) || strings.HasSuffix(low, k) {
 			return k
@@ -55,6 +59,41 @@ func parseBackupKind(name string) string {
 	return "legacy"
 }
 
+func parseBackupFormat(name string) string {
+	if strings.HasSuffix(strings.ToLower(name), ".json") {
+		return "json"
+	}
+	return "db"
+}
+
+// createConfigBackup writes a lightweight JSON config snapshot (keeps encrypted keys & mcp.token intact for restore).
+func (s *Server) createConfigBackup(reason, actor string) (string, error) {
+	dir := s.backupDir()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return "", err
+	}
+	tag := sanitizeBackupReason(reason)
+	ts := time.Now().Format("2006-01-02_15-04-05")
+	name := fmt.Sprintf("routellm-%s-%s.json", ts, tag)
+	dest := filepath.Join(dir, name)
+	snap := s.snap.Load()
+	b, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dest, b, 0o600); err != nil {
+		return "", err
+	}
+	if tag == "auto" {
+		s.pruneBackups()
+	}
+	if actor != "" {
+		s.store.AddAudit(actor, "storage.backup", "backup", name, fmt.Sprintf("Created %s config backup (%s)", tag, name), nil)
+	}
+	return name, nil
+}
+
+// createBackup writes a full online SQLite backup (.db). For "auto", it also saves a companion .json config backup.
 func (s *Server) createBackup(ctx context.Context, reason, actor string) (string, error) {
 	dir := s.backupDir()
 	tag := sanitizeBackupReason(reason)
@@ -64,13 +103,22 @@ func (s *Server) createBackup(ctx context.Context, reason, actor string) (string
 	if err := s.store.Backup(ctx, dest); err != nil {
 		return "", err
 	}
-	s.pruneBackups()
+	if tag == "auto" {
+		if snap := s.snap.Load(); snap != nil {
+			if b, err := json.MarshalIndent(snap, "", "  "); err == nil {
+				_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("routellm-%s-auto.json", ts)), b, 0o600)
+			}
+		}
+		s.pruneBackups()
+	}
 	if actor != "" {
 		s.store.AddAudit(actor, "storage.backup", "backup", name, fmt.Sprintf("Created %s backup (%s)", tag, name), nil)
 	}
 	return name, nil
 }
 
+// pruneBackups enforces BackupKeepCount ONLY on auto-backups (.db and companion .json).
+// User config-edit, AI, and manual backups are never auto-deleted.
 func (s *Server) pruneBackups() {
 	keep := s.snap.Load().Storage.BackupKeepCount
 	if keep <= 0 {
@@ -85,24 +133,37 @@ func (s *Server) pruneBackups() {
 		path string
 		mod  time.Time
 	}
-	var files []fileInfo
+	var dbFiles, jsonFiles []fileInfo
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".db") {
+		if e.IsDir() {
+			continue
+		}
+		low := strings.ToLower(e.Name())
+		if parseBackupKind(e.Name()) != "auto" {
 			continue
 		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		files = append(files, fileInfo{path: filepath.Join(dir, e.Name()), mod: info.ModTime()})
+		fi := fileInfo{path: filepath.Join(dir, e.Name()), mod: info.ModTime()}
+		if strings.HasSuffix(low, ".db") {
+			dbFiles = append(dbFiles, fi)
+		} else if strings.HasSuffix(low, ".json") {
+			jsonFiles = append(jsonFiles, fi)
+		}
 	}
-	if len(files) <= keep {
-		return
+	pruneList := func(list []fileInfo) {
+		if len(list) <= keep {
+			return
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].mod.After(list[j].mod) })
+		for _, f := range list[keep:] {
+			_ = os.Remove(f.path)
+		}
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
-	for _, f := range files[keep:] {
-		_ = os.Remove(f.path)
-	}
+	pruneList(dbFiles)
+	pruneList(jsonFiles)
 }
 
 func (s *Server) maybeAutoBackup(ctx context.Context) {
@@ -125,7 +186,6 @@ func (s *Server) maybeAutoBackup(ctx context.Context) {
 		minAge = 23 * time.Hour
 	}
 
-	// For daily/weekly, wait until configured HH:MM (default 03:00).
 	if sched != "hourly" {
 		target := strings.TrimSpace(st.AutoBackupTime)
 		if target == "" {
@@ -137,7 +197,6 @@ func (s *Server) maybeAutoBackup(ctx context.Context) {
 		}
 	}
 
-	// Check latest auto backup timestamp on disk.
 	dir := s.backupDir()
 	var latest time.Time
 	if entries, err := os.ReadDir(dir); err == nil {
@@ -156,7 +215,7 @@ func (s *Server) maybeAutoBackup(ctx context.Context) {
 	if name, err := s.createBackup(ctx, "auto", "system"); err != nil {
 		log.Printf("auto backup failed: %v", err)
 	} else {
-		log.Printf("auto backup created: %s", name)
+		log.Printf("auto backup created (db+config): %s", name)
 	}
 }
 
@@ -173,7 +232,11 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request, sess 
 	}
 	items := []backupEntry{}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".db") {
+		if e.IsDir() {
+			continue
+		}
+		low := strings.ToLower(e.Name())
+		if !strings.HasSuffix(low, ".db") && !strings.HasSuffix(low, ".json") {
 			continue
 		}
 		info, err := e.Info()
@@ -183,6 +246,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request, sess 
 		items = append(items, backupEntry{
 			Name:       e.Name(),
 			Kind:       parseBackupKind(e.Name()),
+			Format:     parseBackupFormat(e.Name()),
 			SizeBytes:  info.Size(),
 			ModifiedAt: info.ModTime().UTC().Format(time.RFC3339),
 		})
@@ -195,7 +259,28 @@ func isSafeBackupName(name string) bool {
 	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") {
 		return false
 	}
-	return strings.HasSuffix(strings.ToLower(name), ".db")
+	low := strings.ToLower(name)
+	return strings.HasSuffix(low, ".db") || strings.HasSuffix(low, ".json")
+}
+
+func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request, sess store.Session) {
+	name := r.PathValue("name")
+	if !isSafeBackupName(name) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid backup filename"})
+		return
+	}
+	target := filepath.Join(s.backupDir(), name)
+	if _, err := os.Stat(target); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "backup file not found"})
+		return
+	}
+	ct := "application/octet-stream"
+	if strings.HasSuffix(strings.ToLower(name), ".json") {
+		ct = "application/json"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	http.ServeFile(w, r, target)
 }
 
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request, sess store.Session) {
@@ -211,7 +296,50 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request, ses
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "backup file not found"})
 		return
 	}
-	// Safety backup before restoring.
+
+	// Lightweight JSON config restore.
+	if strings.HasSuffix(strings.ToLower(body.Name), ".json") {
+		raw, err := os.ReadFile(src)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to read config backup: " + err.Error()})
+			return
+		}
+		var next config.Snapshot
+		if err := json.Unmarshal(raw, &next); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid config JSON: " + err.Error()})
+			return
+		}
+		safety, _ := s.createConfigBackup("pre-restore", sess.Username)
+		prev := s.snap.Load()
+		if next.MCP.Token == "••••••••" || strings.TrimSpace(next.MCP.Token) == "" {
+			if prev.MCP.Token != "" && prev.MCP.Token != "••••••••" {
+				next.MCP.Token = prev.MCP.Token
+			}
+		}
+		prevKeys := map[string]string{}
+		for _, pe := range prev.Endpoints {
+			if pe.APIKeyEnc != "" {
+				prevKeys[pe.ID] = pe.APIKeyEnc
+			}
+		}
+		for i := range next.Endpoints {
+			if next.Endpoints[i].APIKeyEnc == "" {
+				if enc, ok := prevKeys[next.Endpoints[i].ID]; ok {
+					next.Endpoints[i].APIKeyEnc = enc
+				}
+			}
+		}
+		saved, err := s.savePatchedSnapshot(&next, prev.Version, sess.Username, "Restore config backup "+body.Name)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "restore failed: " + err.Error()})
+			return
+		}
+		s.store.AddAudit(sess.Username, "storage.restore", "backup", body.Name, "Restored config backup (v"+fmt.Sprintf("%d", saved.Version)+", pre-restore: "+safety+")", nil)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restored": body.Name, "pre_restore_backup": safety, "version": saved.Version})
+		return
+	}
+
+	// Full SQLite DB restore.
 	safety, _ := s.createBackup(r.Context(), "pre-restore", sess.Username)
 	if err := s.store.RestoreFromFile(src); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "restore failed: " + err.Error()})

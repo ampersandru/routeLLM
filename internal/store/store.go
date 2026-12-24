@@ -363,6 +363,34 @@ func (s *Store) migrate() error {
 			gpus_json TEXT NOT NULL DEFAULT '[]'
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_hw_sampled ON hardware_samples(sampled_at ASC)`,
+		`CREATE TABLE IF NOT EXISTS power_hourly (
+			hour_utc TEXT PRIMARY KEY,
+			kwh REAL NOT NULL DEFAULT 0,
+			cost REAL NOT NULL DEFAULT 0,
+			peak_power_w REAL NOT NULL DEFAULT 0,
+			tier_name TEXT NOT NULL DEFAULT '',
+			rate_per_kwh REAL NOT NULL DEFAULT 0,
+			gpu_json TEXT NOT NULL DEFAULT '{}',
+			samples INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS stats_hourly (
+			hour_utc TEXT NOT NULL,
+			app_name TEXT NOT NULL DEFAULT '',
+			endpoint_id TEXT NOT NULL DEFAULT '',
+			virtual_model TEXT NOT NULL DEFAULT '',
+			resolved_alias TEXT NOT NULL DEFAULT '',
+			upstream_model TEXT NOT NULL DEFAULT '',
+			requests INTEGER NOT NULL DEFAULT 0,
+			success_count INTEGER NOT NULL DEFAULT 0,
+			error_count INTEGER NOT NULL DEFAULT 0,
+			canceled_count INTEGER NOT NULL DEFAULT 0,
+			interrupted_count INTEGER NOT NULL DEFAULT 0,
+			input_tokens INTEGER NOT NULL DEFAULT 0,
+			cached_tokens INTEGER NOT NULL DEFAULT 0,
+			output_tokens INTEGER NOT NULL DEFAULT 0,
+			api_savings_usd REAL NOT NULL DEFAULT 0,
+			PRIMARY KEY (hour_utc, app_name, endpoint_id, virtual_model, resolved_alias, upstream_model)
+		)`,
 		`CREATE TABLE IF NOT EXISTS request_contents (
 			request_id TEXT PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
 			prompt_preview TEXT NOT NULL DEFAULT '',
@@ -1223,7 +1251,7 @@ func (s *Store) Prune(retentionDays int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	_, _ = s.db.Exec(`DELETE FROM hardware_samples WHERE sampled_at < ?`, cutoff)
+	_, _ = s.db.Exec(`DELETE FROM hardware_samples WHERE sampled_at < ?`, time.Now().UTC().Add(-24*time.Hour).Format(time.RFC3339))
 	return res.RowsAffected()
 }
 

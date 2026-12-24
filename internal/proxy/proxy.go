@@ -127,8 +127,9 @@ type Handler struct {
 
 	OnCircuitOpen func(groupID, endpointID, reason string)
 	OnVRAMBlock   func(endpointID, reason string)
-	OnTokenUsage  func(appID string, totalTokens int64)
-	GetModelSpend func(snap *config.Snapshot) map[string]float64
+	OnTokenUsage      func(appID string, totalTokens int64)
+	OnRequestRecorded func(rec RequestRecord)
+	GetModelSpend     func(snap *config.Snapshot) map[string]float64
 
 	mu     sync.RWMutex
 	active map[string]activeEntry
@@ -940,6 +941,9 @@ func (h *Handler) persist(rec RequestRecord, attID string, attStart time.Time, d
 		return
 	}
 	h.recorder.RecordRequest(rec)
+	if h.OnRequestRecorded != nil {
+		h.OnRequestRecorded(rec)
+	}
 	for _, fa := range failedAttempts {
 		h.recorder.RecordAttempt(fa)
 	}

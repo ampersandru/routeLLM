@@ -223,11 +223,11 @@ IMPORTANT RULES:
 					"kind":  "backup_start",
 					"label": "Creating backup before editing…",
 				})
-				if name, bErr := s.createBackup(r.Context(), "ai", sess.Username+" (AI)"); bErr == nil {
+				if name, bErr := s.createConfigBackup("ai", sess.Username+" (AI)"); bErr == nil {
 					backupCreated = name
 					sendEvent("step", map[string]any{
 						"kind":  "backup_done",
-						"label": "Backup created before edits: " + name,
+						"label": "Config backup created before edits: " + name,
 						"name":  name,
 					})
 				} else {

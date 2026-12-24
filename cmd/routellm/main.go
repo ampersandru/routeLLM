@@ -24,7 +24,7 @@ import (
 	"github.com/routellm/routellm/internal/telemetry"
 )
 
-var Version = "1.12.0"
+var Version = "1.13.2"
 
 func main() {
 	cmd := "serve"
@@ -153,6 +153,7 @@ func runServe(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	log.Printf("[startup] HTTP listener preparing on %s (policy v%d, data=%s)", *listen, snap.Version, dbPath)
 	srv.StartBackgroundJobs(ctx)
 
 	httpSrv := &http.Server{

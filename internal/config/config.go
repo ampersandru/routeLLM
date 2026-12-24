@@ -196,7 +196,8 @@ type StorageConfig struct {
 	AutoBackupEnabled     bool   `json:"auto_backup_enabled,omitempty" yaml:"auto_backup_enabled,omitempty"`
 	AutoBackupSchedule    string `json:"auto_backup_schedule,omitempty" yaml:"auto_backup_schedule,omitempty"` // hourly | daily | weekly
 	AutoBackupTime        string `json:"auto_backup_time,omitempty" yaml:"auto_backup_time,omitempty"`         // HH:MM (default 03:00)
-	BackupKeepCount       int    `json:"backup_keep_count,omitempty" yaml:"backup_keep_count,omitempty"`       // max backups to keep (0 = unlimited)
+	BackupKeepCount       int    `json:"backup_keep_count,omitempty" yaml:"backup_keep_count,omitempty"`             // max auto-backups to keep (0 = unlimited)
+	RequestRetentionHours int    `json:"request_retention_hours,omitempty" yaml:"request_retention_hours,omitempty"` // raw request row retention in hours (0 = all; stats_hourly preserved)
 }
 
 type GroupConfig struct {
