@@ -113,6 +113,7 @@ func DefaultSnapshot() *Snapshot {
 		},
 		Storage: StorageConfig{
 			RetentionDays:         90,
+			RequestRetentionHours: 24,
 			MaxRequests:           500000,
 			LogBatchSize:          32,
 			LogQueueSize:          2048,
@@ -145,7 +146,7 @@ func DefaultSnapshot() *Snapshot {
 			{
 				ID:         "ep-strata",
 				Name:       "Strata (RTX 3090)",
-				BaseURL:    "http://192.168.29.235:18020/v1",
+				BaseURL:    "http://192.168.1.10:18020/v1",
 				APIKeyRef:  "env:STRATA_API_KEY",
 				Adapter:    "strata",
 				GroupID:    "strata",
@@ -155,7 +156,7 @@ func DefaultSnapshot() *Snapshot {
 			{
 				ID:                "ep-basalt",
 				Name:              "Basalt (RTX 5060 Ti)",
-				BaseURL:           "http://192.168.29.235:18028/v1",
+				BaseURL:           "http://192.168.1.10:18028/v1",
 				APIKeyRef:         "env:BASALT_API_KEY",
 				Adapter:           "basalt",
 				GroupID:           "basalt",
@@ -198,101 +199,101 @@ func DefaultSnapshot() *Snapshot {
 			},
 		},
 		Aliases: []Alias{
-			// --- Pinned 3090 (Strata) ---
+			// --- Direct 3090 (Strata) ---
 			{
-				ID: "a-3090-instruct", Name: "3090:instruct", ModelID: "mod-strata-qwen", Pinned: true, Enabled: true,
+				ID: "a-3090-instruct", Name: "3090:instruct", ModelID: "mod-strata-qwen", Enabled: true,
 				Description: "Standard instruct on Strata RTX 3090 (thinking off)",
 				MaxInputTokens: 225000, MaxOutputTokens: 16384,
 				Defaults: strataDefs(16384, 0.7, 0.8, 1.5, "none", 0, false, false),
 			},
 			{
-				ID: "a-3090-instruct-reasoning", Name: "3090:instruct-reasoning", ModelID: "mod-strata-qwen", Pinned: true, Enabled: true,
+				ID: "a-3090-instruct-reasoning", Name: "3090:instruct-reasoning", ModelID: "mod-strata-qwen", Enabled: true,
 				Description: "Instruct-reasoning compatibility alias on Strata RTX 3090",
 				MaxInputTokens: 225000, MaxOutputTokens: 16384,
 				Defaults: strataDefs(16384, 0.7, 0.8, 1.5, "none", 0, false, false),
 			},
 			{
-				ID: "a-3090-thinking", Name: "3090:thinking", ModelID: "mod-strata-qwen", Pinned: true, Enabled: true,
+				ID: "a-3090-thinking", Name: "3090:thinking", ModelID: "mod-strata-qwen", Enabled: true,
 				Description: "Thinking (medium, 8192 budget) on Strata RTX 3090",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: strataDefs(32768, 1.0, 0.95, 0.0, "medium", 8192, true, false),
 			},
 			{
-				ID: "a-3090-thinking-quick", Name: "3090:thinking-quick", ModelID: "mod-strata-qwen", Pinned: true, Enabled: true,
+				ID: "a-3090-thinking-quick", Name: "3090:thinking-quick", ModelID: "mod-strata-qwen", Enabled: true,
 				Description: "Quick thinking (low, 2048 budget) on Strata RTX 3090",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: strataDefs(32768, 1.0, 0.95, 0.0, "low", 2048, true, false),
 			},
 			{
-				ID: "a-3090-thinking-coding", Name: "3090:thinking-coding", ModelID: "mod-strata-qwen", Pinned: true, Enabled: true,
+				ID: "a-3090-thinking-coding", Name: "3090:thinking-coding", ModelID: "mod-strata-qwen", Enabled: true,
 				Description: "Coding thinking (xhigh, 24576 budget) on Strata RTX 3090",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: strataDefs(32768, 0.4, 0.95, 0.0, "xhigh", 24576, true, false),
 			},
 			{
-				ID: "a-3090-instruct-tools", Name: "3090:instruct-tools", ModelID: "mod-strata-qwen", Pinned: true, Enabled: true,
+				ID: "a-3090-instruct-tools", Name: "3090:instruct-tools", ModelID: "mod-strata-qwen", Enabled: true,
 				Description: "Instruct with tools on Strata RTX 3090 (thinking off)",
 				MaxInputTokens: 225000, MaxOutputTokens: 16384,
 				Defaults: strataDefs(16384, 0.6, 0.95, 0.0, "none", 0, false, false),
 			},
 			{
-				ID: "a-3090-thinking-tools", Name: "3090:thinking-tools", ModelID: "mod-strata-qwen", Pinned: true, Enabled: true,
+				ID: "a-3090-thinking-tools", Name: "3090:thinking-tools", ModelID: "mod-strata-qwen", Enabled: true,
 				Description: "Thinking with tools (low, 2048 budget) on Strata RTX 3090",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: strataDefs(32768, 0.6, 0.95, 0.0, "low", 2048, true, false),
 			},
 			{
-				ID: "a-3090-vision", Name: "3090:vision", ModelID: "mod-strata-qwen", Pinned: true, Enabled: true,
+				ID: "a-3090-vision", Name: "3090:vision", ModelID: "mod-strata-qwen", Enabled: true,
 				Description: "Vision on Strata RTX 3090 (thinking off)",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: strataDefs(0, 0.2, 0.8, 0.0, "none", 0, false, true),
 			},
 
-			// --- Pinned 5060ti (Basalt) ---
+			// --- Direct 5060ti (Basalt) ---
 			{
-				ID: "a-5060ti-instruct", Name: "5060ti:instruct", ModelID: "mod-basalt-qwen", Pinned: true, Enabled: true,
+				ID: "a-5060ti-instruct", Name: "5060ti:instruct", ModelID: "mod-basalt-qwen", Enabled: true,
 				Description: "Standard instruct on Basalt RTX 5060 Ti",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: basaltDefs(32768, 0.7, 0.8, 1.5, "none", 0, false),
 			},
 			{
-				ID: "a-5060ti-instruct-reasoning", Name: "5060ti:instruct-reasoning", ModelID: "mod-basalt-qwen", Pinned: true, Enabled: true,
+				ID: "a-5060ti-instruct-reasoning", Name: "5060ti:instruct-reasoning", ModelID: "mod-basalt-qwen", Enabled: true,
 				Description: "Instruct-reasoning compatibility alias on Basalt RTX 5060 Ti",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: basaltDefs(32768, 0.7, 0.8, 1.5, "none", 0, false),
 			},
 			{
-				ID: "a-5060ti-thinking", Name: "5060ti:thinking", ModelID: "mod-basalt-qwen", SwiftProfile: "thinking", Pinned: true, Enabled: true,
+				ID: "a-5060ti-thinking", Name: "5060ti:thinking", ModelID: "mod-basalt-qwen", SwiftProfile: "thinking", Enabled: true,
 				Description: "Swift thinking (xhigh, 8192 budget) on Basalt RTX 5060 Ti",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: basaltDefs(32768, 1.0, 0.95, 0.0, "xhigh", 8192, true),
 			},
 			{
-				ID: "a-5060ti-thinking-quick", Name: "5060ti:thinking-quick", ModelID: "mod-basalt-qwen", SwiftProfile: "thinking-quick", Pinned: true, Enabled: true,
+				ID: "a-5060ti-thinking-quick", Name: "5060ti:thinking-quick", ModelID: "mod-basalt-qwen", SwiftProfile: "thinking-quick", Enabled: true,
 				Description: "Swift quick thinking (xhigh, 2048 budget) on Basalt RTX 5060 Ti",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: basaltDefs(32768, 1.0, 0.95, 0.0, "xhigh", 2048, true),
 			},
 			{
-				ID: "a-5060ti-thinking-coding", Name: "5060ti:thinking-coding", ModelID: "mod-basalt-qwen", SwiftProfile: "thinking-coding", Pinned: true, Enabled: true,
+				ID: "a-5060ti-thinking-coding", Name: "5060ti:thinking-coding", ModelID: "mod-basalt-qwen", SwiftProfile: "thinking-coding", Enabled: true,
 				Description: "Swift coding thinking (xhigh, 8192 budget) on Basalt RTX 5060 Ti",
 				MaxInputTokens: 225000, MaxOutputTokens: 32768,
 				Defaults: basaltDefs(32768, 1.0, 0.95, 0.0, "xhigh", 8192, true),
 			},
 			{
-				ID: "a-5060ti-instruct-tools", Name: "5060ti:instruct-tools", ModelID: "mod-basalt-qwen", Pinned: true, Enabled: true,
+				ID: "a-5060ti-instruct-tools", Name: "5060ti:instruct-tools", ModelID: "mod-basalt-qwen", Enabled: true,
 				Description: "Instruct with tools on Basalt RTX 5060 Ti",
 				MaxInputTokens: 225000, MaxOutputTokens: 8192,
 				Defaults: basaltDefs(8192, 0.7, 0.8, 1.5, "none", 0, true),
 			},
 			{
-				ID: "a-5060ti-thinking-tools", Name: "5060ti:thinking-tools", ModelID: "mod-basalt-qwen", SwiftProfile: "thinking-tools", Pinned: true, Enabled: true,
+				ID: "a-5060ti-thinking-tools", Name: "5060ti:thinking-tools", ModelID: "mod-basalt-qwen", SwiftProfile: "thinking-tools", Enabled: true,
 				Description: "Swift thinking with tools (xhigh, 4096 budget) on Basalt RTX 5060 Ti",
 				MaxInputTokens: 225000, MaxOutputTokens: 8192,
 				Defaults: basaltDefs(8192, 1.0, 0.95, 0.0, "xhigh", 4096, true),
 			},
 			{
-				ID: "a-5060ti-vision", Name: "5060ti:vision", ModelID: "mod-basalt-qwen", Pinned: true, Enabled: true,
+				ID: "a-5060ti-vision", Name: "5060ti:vision", ModelID: "mod-basalt-qwen", Enabled: true,
 				Description: "Vision on Basalt RTX 5060 Ti",
 				MaxInputTokens: 225000, MaxOutputTokens: 4096,
 				Defaults: basaltDefs(0, 0.2, 0.8, 0.0, "none", 0, true),

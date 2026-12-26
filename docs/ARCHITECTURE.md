@@ -5,7 +5,7 @@
 routeLLM is a single-process Go HTTP gateway (`net/http`) with an embedded compiled TypeScript frontend and a pure-Go SQLite database (`modernc.org/sqlite`) stored at `/data/routellm.db`.
 
 ```
-Clients (Hermes, Open WebUI, HA LLM Vision, n8n, OpenAI SDKs)
+Clients (Open WebUI, Home Assistant, n8n, OpenAI SDKs)
    │  Authorization: Bearer <app-key>
    ▼
 routeLLM (0.0.0.0:8080, published as 18030 in dev/parallel)
@@ -16,8 +16,8 @@ routeLLM (0.0.0.0:8080, published as 18030 in dev/parallel)
    ├── /api/v1/*                  (authenticated Admin/Viewer REST API + CSRF)
    └── /*                         (embedded Basalt-inspired TypeScript dashboard SPA)
    │
-   ├──► Strata / RTX 3090  (http://192.168.29.235:18020/v1, capacity=1, env:STRATA_API_KEY)
-   └──► Basalt / RTX 5060 Ti (http://192.168.29.235:18028/v1, capacity=2, optional key)
+   ├──► Strata / RTX 3090  (http://192.168.1.10:18020/v1, capacity=1, env:STRATA_API_KEY)
+   └──► Basalt / RTX 5060 Ti (http://192.168.1.10:18028/v1, capacity=2, optional key)
 ```
 
 ## Key Invariants
@@ -31,7 +31,7 @@ routeLLM (0.0.0.0:8080, published as 18030 in dev/parallel)
    - Draft acceptance and expert VRAM hit % are nullable per-request fields.
    - Byte-based context heuristics are explicitly labeled `bytes`, never `tokens`.
 5. **Advisory GPU VRAM policy**: Optional telemetry source (`disabled`, `mock`, `http`). When Basalt is unloaded/asleep and VRAM is below threshold (`15360 MiB`), unavailable, or stale, auto-overflow skips Basalt and queues Strata.
-6. **Durable local SQLite**: WAL mode, `foreign_keys=ON`, `busy_timeout=5000`, indexed queries, bounded async write batcher with drop counter & degraded-readiness signaling. Never run active SQLite over SMB/NFS; use a Docker named volume on Windows dev and local Unraid SSD appdata in production.
+6. **Durable local SQLite**: WAL mode, `foreign_keys=ON`, `busy_timeout=5000`, indexed queries, bounded async write batcher with drop counter & degraded-readiness signaling. Never run active SQLite over SMB/NFS; use a Docker named volume or local SSD bind mount.
 
 ## SQLite Schema Summary
 

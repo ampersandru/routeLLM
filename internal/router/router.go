@@ -393,18 +393,50 @@ func Plan(
 
 	for idx, candName := range virt.Candidates {
 		alias, ok := snap.FindAliasByName(candName)
-		if !ok || !alias.Enabled {
-			dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
-				AliasName: candName, Eligible: false, Reason: "alias_missing_or_disabled",
-			})
-			continue
-		}
-		model, ok := snap.FindModel(alias.ModelID)
+		var model config.RealModel
 		if !ok {
-			dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
-				AliasName: candName, Eligible: false, Reason: "model_missing",
-			})
-			continue
+			// Allow virtual models to point directly at an Endpoint Model ID or upstream model name.
+			var foundModel bool
+			if m, okM := snap.FindModel(candName); okM {
+				model = m
+				foundModel = true
+			} else {
+				for _, m := range snap.Models {
+					if strings.EqualFold(m.UpstreamModel, candName) {
+						model = m
+						foundModel = true
+						break
+					}
+				}
+			}
+			if !foundModel {
+				dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
+					AliasName: candName, Eligible: false, Reason: "alias_missing_or_disabled",
+				})
+				continue
+			}
+			alias = config.Alias{
+				ID:              "direct:" + model.ID,
+				Name:            model.ID,
+				ModelID:         model.ID,
+				MaxOutputTokens: model.MaxOutputTokens,
+				Enabled:         true,
+			}
+		} else {
+			if !alias.Enabled {
+				dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
+					AliasName: candName, Eligible: false, Reason: "alias_missing_or_disabled",
+				})
+				continue
+			}
+			var okM bool
+			model, okM = snap.FindModel(alias.ModelID)
+			if !okM {
+				dec.Evaluations = append(dec.Evaluations, CandidateEvaluation{
+					AliasName: candName, Eligible: false, Reason: "model_missing",
+				})
+				continue
+			}
 		}
 		ep, ok := snap.FindEndpoint(model.EndpointID)
 		if !ok || !ep.Enabled {

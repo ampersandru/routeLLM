@@ -13,7 +13,7 @@ Other services were too heavy (LiteLLM used about 800mb of system memory with th
 
 ## Key Features
 
-- **OpenAI & Anthropic Compatible Proxy** — Serves `/v1/chat/completions`, `/v1/models`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, `/rerank`, `/v1/decisions`, and `/v1/systemone`. Includes native llama.cpp (`/props`, `/embeddings`) and TEI (`/info`) shims for Frigate and Hindsight.
+- **OpenAI & Anthropic Compatible Proxy** — Serves `/v1/chat/completions`, `/v1/models`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, `/rerank`, `/v1/decisions`, and `/v1/systemone`. Includes native llama.cpp (`/props`, `/embeddings`) and TEI (`/info`) shims.
 - **Smart GPU Routing & Failover** — Virtual models route across primary and overflow backends with automatic failover, bounded FIFO/weighted queues, and per-group circuit breakers so one failing backend never blocks another.
 - **Tiered Rule Engine & Simulator** — `When / And if / Then do` automations (app, model, time, days of week, group load) with priority ordering and an interactive route simulator.
 - **Per-Alias Parameters & ESP Support** — Configure temperature, `top_p`, `top_k`, `min_p`, `presence_penalty`, `repetition_penalty`, reasoning effort/budget, and arbitrary nested JSON overrides (including Strata Experimental Speed Projection) with a live editable JSON preview.
@@ -28,10 +28,11 @@ Other services were too heavy (LiteLLM used about 800mb of system memory with th
 ## Quick Start
 
 ```bash
-docker build --platform linux/amd64 --target runtime -t routellm:1.13.2 .
+docker build --platform linux/amd64 --target runtime -t routellm:latest .
+docker compose up -d
 ```
 
-See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for Windows PowerShell dev commands and Linux/Unraid Docker deployment instructions.
+See [docker-compose.yml](./docker-compose.yml) for the example Compose stack and [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for development, production deployment, backups, and rollback instructions.
 
 ### Helper Mode (Remote GPU Hosts)
 
@@ -62,7 +63,7 @@ routeLLM uses five building blocks to route requests cleanly across your local G
 ## Screenshots
 
 ### Overview
-Live gateway snapshot featuring a copyable `/v1` endpoint bar, 24h median decode/prefill sparklines, active slot grid, per-GPU load/temp/power/VRAM bars (including remote helper nodes like `[n305]`), host & helper CPU/RAM cards, concurrency group status, and a customizable recent requests table.
+Live gateway snapshot featuring a copyable `/v1` endpoint bar, 24h median decode/prefill sparklines, active slot grid, per-GPU load/temp/power/VRAM bars (including remote helper nodes), host & helper CPU/RAM cards, concurrency group status, and a customizable recent requests table.
 
 <img width="1262" height="1271" alt="image" src="https://github.com/user-attachments/assets/8ddb5179-342b-498d-8c94-09799821e9b4" />
 
@@ -104,7 +105,7 @@ Define virtual models with ordered primary → overflow failover chains and pinn
 
 
 ### routeLLM AI Chat
-Use one of your added models to ask routeLLM questions like "How much money have I saved in the past 20 days?" or "Update all aliases beginning in "Qwen4" with a Max Output Tokens of 32768 tokens" or "Create a rule when there is a Frigate request between 5pm and 8pm on Sundays, use the 5060ti group" 
+Use one of your added models to ask routeLLM questions like "How much money have I saved in the past 20 days?" or "Update all aliases beginning in "Qwen4" with a Max Output Tokens of 32768 tokens" or "Create a rule when there is a vision app request between 5pm and 8pm on Sundays, use the 5060ti group".
 
 <img width="403" height="566" alt="image" src="https://github.com/user-attachments/assets/3a5d5244-e7a7-48fe-83ea-ea3585a23474" />
 

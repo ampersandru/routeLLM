@@ -115,9 +115,10 @@ type RequestFilter struct {
 	AppID        string
 	PublicModel  string
 	Alias        string
-	EndpointID   string
-	StatusClass  string
-	Search       string
+	EndpointID    string
+	StatusClass   string
+	ExcludeGroups []string
+	Search        string
 	Limit        int
 	Offset       int
 	SortBy       string
@@ -1363,10 +1364,18 @@ func buildWhere(f RequestFilter) (string, []any) {
 		clauses = append(clauses, "status_class = ?")
 		args = append(args, f.StatusClass)
 	}
+	if len(f.ExcludeGroups) > 0 {
+		ph := make([]string, len(f.ExcludeGroups))
+		for i, g := range f.ExcludeGroups {
+			ph[i] = "?"
+			args = append(args, g)
+		}
+		clauses = append(clauses, "backend_group NOT IN ("+strings.Join(ph, ",")+")")
+	}
 	if f.Search != "" {
 		like := "%" + f.Search + "%"
-		clauses = append(clauses, "(id LIKE ? OR public_model LIKE ? OR resolved_alias LIKE ? OR app_name LIKE ?)")
-		args = append(args, like, like, like, like)
+		clauses = append(clauses, "(id LIKE ? OR public_model LIKE ? OR resolved_alias LIKE ? OR virtual_model LIKE ? OR upstream_model LIKE ? OR endpoint_id LIKE ? OR backend_group LIKE ? OR app_name LIKE ?)")
+		args = append(args, like, like, like, like, like, like, like, like)
 	}
 	if len(clauses) == 0 {
 		return "", nil

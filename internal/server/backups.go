@@ -84,9 +84,7 @@ func (s *Server) createConfigBackup(reason, actor string) (string, error) {
 	if err := os.WriteFile(dest, b, 0o600); err != nil {
 		return "", err
 	}
-	if tag == "auto" {
-		s.pruneBackups()
-	}
+	s.pruneBackups()
 	if actor != "" {
 		s.store.AddAudit(actor, "storage.backup", "backup", name, fmt.Sprintf("Created %s config backup (%s)", tag, name), nil)
 	}
@@ -103,67 +101,87 @@ func (s *Server) createBackup(ctx context.Context, reason, actor string) (string
 	if err := s.store.Backup(ctx, dest); err != nil {
 		return "", err
 	}
-	if tag == "auto" {
+	if tag == "auto" || tag == "manual" {
 		if snap := s.snap.Load(); snap != nil {
 			if b, err := json.MarshalIndent(snap, "", "  "); err == nil {
-				_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("routellm-%s-auto.json", ts)), b, 0o600)
+				_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("routellm-%s-%s.json", ts, tag)), b, 0o600)
 			}
 		}
-		s.pruneBackups()
 	}
+	s.pruneBackups()
 	if actor != "" {
 		s.store.AddAudit(actor, "storage.backup", "backup", name, fmt.Sprintf("Created %s backup (%s)", tag, name), nil)
 	}
 	return name, nil
 }
 
-// pruneBackups enforces BackupKeepCount ONLY on auto-backups (.db and companion .json).
-// User config-edit, AI, and manual backups are never auto-deleted.
+// pruneBackups enforces independent Keep Max limits per backup category (auto, manual, config-edit, ai).
+// Paired .db + .json backups sharing the same base name count as 1 backup.
 func (s *Server) pruneBackups() {
-	keep := s.snap.Load().Storage.BackupKeepCount
-	if keep <= 0 {
-		return
+	sto := s.snap.Load().Storage
+	limits := map[string]int{
+		"auto":        sto.BackupKeepCount,
+		"manual":      sto.BackupKeepManual,
+		"config-edit": sto.BackupKeepEdit,
+		"ai":          sto.BackupKeepAI,
 	}
 	dir := s.backupDir()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	type fileInfo struct {
-		path string
-		mod  time.Time
+	type pair struct {
+		base  string
+		mod   time.Time
+		paths []string
 	}
-	var dbFiles, jsonFiles []fileInfo
+	byKind := map[string]map[string]*pair{}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		low := strings.ToLower(e.Name())
-		if parseBackupKind(e.Name()) != "auto" {
+		if !strings.HasSuffix(low, ".db") && !strings.HasSuffix(low, ".json") {
+			continue
+		}
+		kind := parseBackupKind(e.Name())
+		if limits[kind] <= 0 {
 			continue
 		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		fi := fileInfo{path: filepath.Join(dir, e.Name()), mod: info.ModTime()}
-		if strings.HasSuffix(low, ".db") {
-			dbFiles = append(dbFiles, fi)
-		} else if strings.HasSuffix(low, ".json") {
-			jsonFiles = append(jsonFiles, fi)
+		base := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".db"), ".json")
+		if byKind[kind] == nil {
+			byKind[kind] = map[string]*pair{}
 		}
+		p, ok := byKind[kind][base]
+		if !ok {
+			p = &pair{base: base, mod: info.ModTime()}
+			byKind[kind][base] = p
+		}
+		if info.ModTime().After(p.mod) {
+			p.mod = info.ModTime()
+		}
+		p.paths = append(p.paths, filepath.Join(dir, e.Name()))
 	}
-	pruneList := func(list []fileInfo) {
-		if len(list) <= keep {
-			return
+	for kind, pmap := range byKind {
+		keep := limits[kind]
+		if keep <= 0 || len(pmap) <= keep {
+			continue
+		}
+		list := make([]*pair, 0, len(pmap))
+		for _, p := range pmap {
+			list = append(list, p)
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].mod.After(list[j].mod) })
-		for _, f := range list[keep:] {
-			_ = os.Remove(f.path)
+		for _, p := range list[keep:] {
+			for _, fp := range p.paths {
+				_ = os.Remove(fp)
+			}
 		}
 	}
-	pruneList(dbFiles)
-	pruneList(jsonFiles)
 }
 
 func (s *Server) maybeAutoBackup(ctx context.Context) {

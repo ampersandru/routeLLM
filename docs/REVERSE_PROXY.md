@@ -6,7 +6,7 @@ LLM prefill and streaming SSE responses can run for several minutes. Disable pro
 
 ```nginx
 location / {
-    proxy_pass http://192.168.29.235:18030;
+    proxy_pass http://127.0.0.1:18030;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -31,7 +31,7 @@ location / {
 
 ```caddyfile
 llm.example.com {
-    reverse_proxy 192.168.29.235:18030 {
+    reverse_proxy 127.0.0.1:18030 {
         flush_interval -1
         transport http {
             read_timeout 900s

@@ -29,7 +29,7 @@ Add a client under `identity_providers.oidc.clients` in Authelia's `configuratio
 
 ## 2. routeLLM Configuration
 
-Provide `OIDC_CLIENT_SECRET` via environment/Dockhand secret (never hardcode it in JSON). Then open **Settings → OIDC / Authelia Single Sign-On** in the dashboard:
+Provide `OIDC_CLIENT_SECRET` via environment variable / Docker secret (never hardcode it in JSON). Then open **Settings → OIDC / Authelia Single Sign-On** in the dashboard:
 
 - **Enable OIDC / Authelia login:** checked
 - **Issuer URL:** `https://auth.example.com`

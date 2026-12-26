@@ -16,9 +16,9 @@ func TestJoinEndpointURL(t *testing.T) {
 	cases := []struct {
 		base, rel, want string
 	}{
-		{"http://192.168.29.235:18020/v1", "/v1/chat/completions", "http://192.168.29.235:18020/v1/chat/completions"},
-		{"http://192.168.29.235:18020/v1/", "/v1/models", "http://192.168.29.235:18020/v1/models"},
-		{"http://192.168.29.235:18028", "/v1/unload", "http://192.168.29.235:18028/v1/unload"},
+		{"http://192.168.1.10:18020/v1", "/v1/chat/completions", "http://192.168.1.10:18020/v1/chat/completions"},
+		{"http://192.168.1.10:18020/v1/", "/v1/models", "http://192.168.1.10:18020/v1/models"},
+		{"http://192.168.1.10:18028", "/v1/unload", "http://192.168.1.10:18028/v1/unload"},
 	}
 	for _, tc := range cases {
 		if got := JoinEndpointURL(tc.base, tc.rel); got != tc.want {

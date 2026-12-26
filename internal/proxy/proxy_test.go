@@ -42,9 +42,9 @@ func TestEmbeddingsAndRerankPassthrough(t *testing.T) {
 		ID: "mod-rerank", EndpointID: "ep-rerank", UpstreamModel: "hindsight-ai/hs-rerank-1", ContextWindow: 8192, MaxOutputTokens: 0,
 	})
 	snap.Aliases = append(snap.Aliases, config.Alias{
-		ID: "a-embed", Name: "embed:gemma2", ModelID: "mod-embed", Pinned: true, Enabled: true,
+		ID: "a-embed", Name: "embed:gemma2", ModelID: "mod-embed", Enabled: true,
 	}, config.Alias{
-		ID: "a-rerank", Name: "rerank:hs-rerank-1", ModelID: "mod-rerank", Pinned: true, Enabled: true,
+		ID: "a-rerank", Name: "rerank:hs-rerank-1", ModelID: "mod-rerank", Enabled: true,
 	})
 
 	adm := admission.NewManager(snap.Groups)

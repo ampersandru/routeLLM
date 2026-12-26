@@ -31,6 +31,13 @@ export class RouteLLMApp {
   private showRevoked = false;
   private selectedReq: any = null;
   private lastLatestReqID = '';
+  private backupFilter: 'all' | 'auto' | 'manual' | 'ai' | 'config-edit' = 'all';
+  private ovLatestHiddenGroups: Record<string, boolean> = (() => { try { return JSON.parse(localStorage.getItem('routellm_ov_latest_hide_grp') || '{}'); } catch { return {}; } })();
+  private ovRecentHiddenGroups: Record<string, boolean> = (() => { try { return JSON.parse(localStorage.getItem('routellm_ov_recent_hide_grp') || '{}'); } catch { return {}; } })();
+  private showLatestGrpMenu = false;
+  private showRecentGrpMenu = false;
+  private selfMemMiB = 0;
+  private selfCPUPct = 0;
   private aiOpen = false;
   private aiBusy = false;
   private aiSize: 'small' | 'large' | 'max' = (localStorage.getItem('routellm_ai_size') as 'small' | 'large' | 'max') || 'small';
@@ -61,7 +68,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.13.2';
+  private appVersion = '1.15.0';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
@@ -145,8 +152,21 @@ export class RouteLLMApp {
   private startAutoRefresh() {
     if (this.refreshTimer) window.clearInterval(this.refreshTimer);
     const ms = Math.max(1, Math.min(300, this.refreshSec || 5)) * 1000;
+    const pollSelf = async () => {
+      try {
+        const ps = await api('/api/v1/self/stats');
+        if (ps && typeof ps.mem_mib === 'number') {
+          this.selfMemMiB = ps.mem_mib;
+          this.selfCPUPct = Number(ps.cpu_pct || 0);
+          const el = this.root.querySelector('#sb-self-stats');
+          if (el) el.textContent = ` · MEM ${this.selfMemMiB.toFixed(1)} MiB · CPU ${this.selfCPUPct.toFixed(1)}%`;
+        }
+      } catch {}
+    };
+    void pollSelf();
     this.refreshTimer = window.setInterval(() => {
       if (!this.user) return;
+      void pollSelf();
       // Avoid clobbering form inputs while the user is typing on System/Settings.
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -242,7 +262,7 @@ export class RouteLLMApp {
       <header class="topbar">
         <div class="brand">
           ${LOGO_SVG}
-          <span>routeLLM</span>
+          <a href="https://github.com/ampersandru/routeLLM" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;">routeLLM</a>
         </div>
         <div class="row">
           <select id="theme-sel" aria-label="Theme">
@@ -326,7 +346,7 @@ export class RouteLLMApp {
         </div></div>`;
       })() : ''}
       <footer class="statusbar">
-        <span>routeLLM v${esc(this.appVersion)}</span>
+        <span><a href="https://github.com/ampersandru/routeLLM" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;">routeLLM v${esc(this.appVersion)}</a><span id="sb-self-stats">${this.selfMemMiB > 0 ? ` · MEM ${this.selfMemMiB.toFixed(1)} MiB · CPU ${this.selfCPUPct.toFixed(1)}%` : ''}</span></span>
         <span>${esc(statusText)}</span>
       </footer>
       ${this.user?.role === 'admin' ? (() => {
@@ -588,7 +608,12 @@ export class RouteLLMApp {
   }
 
   private async viewOverview(): Promise<string> {
-    const ov = await api(`/api/v1/overview?limit=${this.recentLimit}`);
+    const ovq = new URLSearchParams({ limit: String(this.recentLimit) });
+    const recExcl = Object.keys(this.ovRecentHiddenGroups).filter((k) => this.ovRecentHiddenGroups[k]);
+    const latExcl = Object.keys(this.ovLatestHiddenGroups).filter((k) => this.ovLatestHiddenGroups[k]);
+    if (recExcl.length) ovq.set('exclude_groups', recExcl.join(','));
+    if (latExcl.length) ovq.set('latest_exclude_groups', latExcl.join(','));
+    const ov = await api(`/api/v1/overview?${ovq.toString()}`);
     const rec: any[] = ov.recent_requests || [];
     const decodeVals = rec.map((r) => r.decode_tps || 0).reverse();
     const prefillVals = rec.map((r) => r.prefill_tps || 0).reverse();
@@ -691,49 +716,81 @@ export class RouteLLMApp {
           </div>`).join('')}
       </div>
 
-      ${rec.length ? (() => {
-        const lr = rec[0];
-        const isNewLatest = lr.id && lr.id !== this.lastLatestReqID;
-        if (lr.id) this.lastLatestReqID = lr.id;
-        const stCls = isNewLatest ? '' : ' static';
-        let decObj: any = null;
-        try { decObj = lr.route_reason_json ? JSON.parse(lr.route_reason_json) : null; } catch {}
-        const matchedRules: string[] = Array.isArray(decObj?.matched_rules) ? decObj.matched_rules : [];
-        return `<div class="card mt">
-          <div class="card-title"><span>Latest Request</span><span class="pill ${lr.status_code >= 500 ? 'err' : lr.status_code >= 400 ? 'warn' : 'ok'}">${lr.status_code || lr.state}</span></div>
-          <div class="grid-3 mb" style="gap:8px;font-size:12px;">
-            <div><span class="muted">App:</span> <strong>${esc(lr.app_name || '—')}</strong></div>
-            <div><span class="muted">Status:</span> <span class="pill ${lr.status_code >= 500 ? 'err' : lr.status_code >= 400 ? 'warn' : 'ok'}">${lr.status_code || lr.state}</span></div>
-            <div><span class="muted">Time:</span> ${esc(shortDate(lr.started_at))} ${esc(shortTime(lr.started_at))}</div>
-            <div><span class="muted">Requested:</span> <strong>${esc(lr.public_model || '—')}</strong></div>
-            <div><span class="muted">Resolved:</span> <strong>${esc(lr.resolved_alias || '—')}</strong></div>
-            <div><span class="muted">Endpoint:</span> <strong>${esc(lr.endpoint_id || '—')}</strong></div>
+      ${(() => {
+        const allGrpIDs: string[] = Array.from(new Set([...groups.map((g: any) => g.id), ...rec.map((r: any) => r.backend_group)].filter(Boolean)));
+        const lr = ov.latest_request || null;
+        const recentRec = rec;
+        const latestHiddenCnt = allGrpIDs.filter((gid) => this.ovLatestHiddenGroups[gid]).length;
+        const recentHiddenCnt = allGrpIDs.filter((gid) => this.ovRecentHiddenGroups[gid]).length;
+        const latestCard = lr ? (() => {
+          const isNewLatest = lr.id && lr.id !== this.lastLatestReqID;
+          if (lr.id) this.lastLatestReqID = lr.id;
+          const stCls = isNewLatest ? '' : ' static';
+          let decObj: any = null;
+          try { decObj = lr.route_reason_json ? JSON.parse(lr.route_reason_json) : null; } catch {}
+          const matchedRules: string[] = Array.isArray(decObj?.matched_rules) ? decObj.matched_rules : [];
+          return `<div class="card mt">
+            <div class="card-title">
+              <span>Latest Request</span>
+              <div class="row" style="gap:6px;position:relative;">
+                <button class="btn sm" type="button" id="ov-latest-grp-btn" title="Filter Latest Request by concurrency group">Groups${latestHiddenCnt ? ` (${allGrpIDs.length - latestHiddenCnt}/${allGrpIDs.length})` : ''}</button>
+                <span class="pill ${lr.status_code >= 500 ? 'err' : lr.status_code >= 400 ? 'warn' : 'ok'}">${lr.status_code || lr.state}</span>
+              </div>
+            </div>
+            ${this.showLatestGrpMenu ? `<div class="row mb" style="padding:8px;border:1px solid var(--border);border-radius:6px;flex-wrap:wrap;gap:10px;justify-content:space-between;">
+              <div class="row" style="flex-wrap:wrap;gap:10px;">
+                <span class="muted" style="font-size:11px;">Show groups:</span>
+                ${allGrpIDs.map((gid) => `<label style="font-size:11px;"><input type="checkbox" data-ov-latest-grp="${esc(gid)}" ${this.ovLatestHiddenGroups[gid] ? '' : 'checked'} /> ${esc(gid)}</label>`).join('')}
+              </div>
+              <button class="btn sm" type="button" id="ov-latest-grp-cancel">Cancel</button>
+            </div>` : ''}
+            <div class="grid-3 mb" style="gap:8px;font-size:12px;">
+              <div><span class="muted">App:</span> <strong>${esc(lr.app_name || '—')}</strong></div>
+              <div><span class="muted">Status:</span> <span class="pill ${lr.status_code >= 500 ? 'err' : lr.status_code >= 400 ? 'warn' : 'ok'}">${lr.status_code || lr.state}</span></div>
+              <div><span class="muted">Time:</span> ${esc(shortDate(lr.started_at))} ${esc(shortTime(lr.started_at))}</div>
+              <div><span class="muted">Requested:</span> <strong>${esc(lr.public_model || '—')}</strong></div>
+              <div><span class="muted">Resolved:</span> <strong>${esc(lr.resolved_alias || '—')}</strong></div>
+              <div><span class="muted">Endpoint:</span> <strong>${esc(lr.endpoint_id || '—')}</strong></div>
+            </div>
+            <div class="timing-strip mb">
+              <span>queue=${lr.queue_ms ?? 0}ms</span>
+              <span>connect=${lr.connect_ms ?? 0}ms</span>
+              <span>prefill=${lr.prefill_ms ?? 0}ms</span>
+              <span>decode=${lr.decode_ms ?? 0}ms</span>
+              <span>total=${lr.total_ms ?? 0}ms</span>
+              <span>usage=${esc(lr.usage_source || '—')}</span>
+              <span>finish=${esc(lr.finish_reason || '—')}</span>
+            </div>
+            ${renderFlowChart({
+              app: lr.app_name || '—',
+              requested: lr.public_model || '—',
+              rules: matchedRules,
+              routedTo: lr.resolved_alias || '—',
+              endpoint: lr.endpoint_id || '—',
+              upstreamModel: lr.upstream_model || '—',
+              isError: (lr.status_code || 0) >= 400,
+              evaluations: decObj?.evaluations || [],
+              retryCount: lr.retry_count || 0,
+              staticCls: stCls,
+              marginStyle: 'margin:6px 0 0 0;',
+              allRules: this.cachedSnap?.routing_rules || [],
+            })}
+          </div>`;
+        })() : ((rec.length || latestHiddenCnt > 0) ? `<div class="card mt">
+          <div class="card-title">
+            <span>Latest Request</span>
+            <button class="btn sm" type="button" id="ov-latest-grp-btn">Groups (${allGrpIDs.length - latestHiddenCnt}/${allGrpIDs.length})</button>
           </div>
-          <div class="timing-strip mb">
-            <span>queue=${lr.queue_ms ?? 0}ms</span>
-            <span>connect=${lr.connect_ms ?? 0}ms</span>
-            <span>prefill=${lr.prefill_ms ?? 0}ms</span>
-            <span>decode=${lr.decode_ms ?? 0}ms</span>
-            <span>total=${lr.total_ms ?? 0}ms</span>
-            <span>usage=${esc(lr.usage_source || '—')}</span>
-            <span>finish=${esc(lr.finish_reason || '—')}</span>
-          </div>
-          ${renderFlowChart({
-            app: lr.app_name || '—',
-            requested: lr.public_model || '—',
-            rules: matchedRules,
-            routedTo: lr.resolved_alias || '—',
-            endpoint: lr.endpoint_id || '—',
-            upstreamModel: lr.upstream_model || '—',
-            isError: (lr.status_code || 0) >= 400,
-            evaluations: decObj?.evaluations || [],
-            retryCount: lr.retry_count || 0,
-            staticCls: stCls,
-            marginStyle: 'margin:6px 0 0 0;',
-            allRules: this.cachedSnap?.routing_rules || [],
-          })}
-        </div>`;
-      })() : ''}
+          ${this.showLatestGrpMenu ? `<div class="row mb" style="padding:8px;border:1px solid var(--border);border-radius:6px;flex-wrap:wrap;gap:10px;justify-content:space-between;">
+            <div class="row" style="flex-wrap:wrap;gap:10px;">
+              <span class="muted" style="font-size:11px;">Show groups:</span>
+              ${allGrpIDs.map((gid) => `<label style="font-size:11px;"><input type="checkbox" data-ov-latest-grp="${esc(gid)}" ${this.ovLatestHiddenGroups[gid] ? '' : 'checked'} /> ${esc(gid)}</label>`).join('')}
+            </div>
+            <button class="btn sm" type="button" id="ov-latest-grp-cancel">Cancel</button>
+          </div>` : ''}
+          <div class="muted" style="font-size:12px;">No recent requests match the selected groups.</div>
+        </div>` : '');
+        return `${latestCard}
 
       <div class="card mt">
         <div class="space-between mb">
@@ -743,16 +800,25 @@ export class RouteLLMApp {
             <select id="recent-limit-sel" aria-label="Recent requests count">
               ${[20, 50, 100].map((n) => `<option value="${n}" ${this.recentLimit === n ? 'selected' : ''}>${n}</option>`).join('')}
             </select>
+            <button class="btn sm" type="button" id="ov-recent-grp-btn" title="Filter Recent Requests by concurrency group">Groups${recentHiddenCnt ? ` (${allGrpIDs.length - recentHiddenCnt}/${allGrpIDs.length})` : ''}</button>
             <button class="btn sm" id="col-picker-btn">Columns</button>
             <span class="pill">policy v${ov.policy_version} · storage ${ov.storage?.ok ? 'ok' : 'degraded'}</span>
           </div>
         </div>
+        ${this.showRecentGrpMenu ? `<div class="row mb" style="padding:8px;border:1px solid var(--border);border-radius:6px;flex-wrap:wrap;gap:10px;justify-content:space-between;">
+          <div class="row" style="flex-wrap:wrap;gap:10px;">
+            <span class="muted" style="font-size:11px;">Show groups:</span>
+            ${allGrpIDs.map((gid) => `<label style="font-size:11px;"><input type="checkbox" data-ov-recent-grp="${esc(gid)}" ${this.ovRecentHiddenGroups[gid] ? '' : 'checked'} /> ${esc(gid)}</label>`).join('')}
+          </div>
+          <button class="btn sm" type="button" id="ov-recent-grp-cancel">Cancel</button>
+        </div>` : ''}
         ${this.showColPicker ? `<div class="row mb" style="padding:8px;border:1px solid var(--border);border-radius:6px;">
           <span class="muted" style="font-size:11px;">Visible columns:</span>
           ${['resolved', 'model', 'endpoint', 'cache', 'ttft', 'decode', 'draft', 'experts'].map((c) => `<label style="font-size:11px;"><input type="checkbox" data-col-toggle="${c}" ${this.hiddenCols[c] ? '' : 'checked'} /> ${c}</label>`).join('')}
         </div>` : ''}
-        ${this.renderRequestTable(rec, true)}
+        ${this.renderRequestTable(recentRec, true)}
       </div>`;
+      })()}`;
   }
 
   private async viewSystem(): Promise<string> {
@@ -913,8 +979,9 @@ export class RouteLLMApp {
                 ${(() => {
                   const sel: string[] = Array.isArray(pc.included_gpus) ? pc.included_gpus : [];
                   const allSelected = sel.length === 0;
-                  if (!gpus.length) return `<span class="muted" style="font-size:11px;">No GPUs detected yet.</span>`;
-                  return gpus.map((g: any) => {
+                  const knownList: any[] = Array.isArray(data.known_gpus) && data.known_gpus.length ? data.known_gpus : gpus;
+                  if (!knownList.length) return `<span class="muted" style="font-size:11px;">No GPUs detected yet.</span>`;
+                  return knownList.map((g: any) => {
                     const key = g.uuid || g.name;
                     const checked = allSelected || sel.includes(key) || sel.includes(g.name);
                     return `<label style="font-size:12px;"><input type="checkbox" data-pw-gpu="${esc(key)}" ${checked ? 'checked' : ''} /> ${esc(g.name || key)}</label>`;
@@ -1000,8 +1067,9 @@ export class RouteLLMApp {
       <div class="card">
         <div class="space-between mb">
           <div class="row">
-            <input id="req-search" placeholder="Filter app, model, alias, ID... (Enter)" value="${esc(this.reqSearch)}" style="min-width:260px;" />
-            <button class="btn sm" id="req-filter-btn">Filter</button>
+            <input id="req-search" placeholder="Filter app, model, endpoint, alias, ID... (Enter)" value="${esc(this.reqSearch)}" style="min-width:260px;" title="Search by app name, requested model, resolved alias, upstream model, virtual model, endpoint ID, group, or request ID." />
+            <button class="btn sm" id="req-filter-btn" title="Apply search filter">Filter</button>
+            <button class="btn sm" id="req-clear-btn" title="Clear search filter">Clear</button>
           </div>
           <div class="row">
             <select id="req-limit-sel">
@@ -1164,14 +1232,14 @@ export class RouteLLMApp {
       <div class="card mb">
         <div class="card-title">Create App (optional: set an existing API key immediately)</div>
         <form id="app-form" class="row">
-          <input id="app-name" placeholder="e.g. Hermes, Home Assistant" required />
-          <input id="app-allowed" placeholder="Allowed models (* or comma list)" value="*" style="min-width:220px" />
-          <input id="app-key" type="password" placeholder="Optional existing API key" style="min-width:200px" />
-          <input id="app-rpm" type="number" min="0" placeholder="RPM (0=∞)" title="Requests per minute (0 = unlimited)" style="width:105px" />
-          <input id="app-tpm" type="number" min="0" placeholder="TPM (0=∞)" title="Tokens per minute (0 = unlimited)" style="width:105px" />
-          <input id="app-daily" type="number" min="0" placeholder="Daily tok (0=∞)" title="Daily token limit (0 = unlimited)" style="width:125px" />
-          <input id="app-exp" type="number" placeholder="Expiry days (0=never)" style="width:140px" />
-          <button class="btn primary sm" type="submit">Add App</button>
+          <input id="app-name" placeholder="e.g. Hermes, Home Assistant" required title="Display name for this client application (shown in requests, stats, and rule selectors)." />
+          <input id="app-allowed" placeholder="Allowed models (* or comma list)" value="*" style="min-width:220px" title="Comma-separated list of models/aliases/virtual models this app can call, or * for all." />
+          <input id="app-key" type="password" placeholder="Optional existing API key" style="min-width:200px" title="Optional: import an existing API key instead of generating a new random one." />
+          <input id="app-rpm" type="number" min="0" placeholder="RPM (0=∞)" title="Requests per minute limit for this app (0 = unlimited)." style="width:105px" />
+          <input id="app-tpm" type="number" min="0" placeholder="TPM (0=∞)" title="Tokens per minute limit for this app (0 = unlimited)." style="width:105px" />
+          <input id="app-daily" type="number" min="0" placeholder="Daily tok (0=∞)" title="Maximum total tokens per day for this app (0 = unlimited)." style="width:125px" />
+          <input id="app-exp" type="number" placeholder="Expiry days (0=never)" title="Number of days until the initial API key expires (0 = never expires)." style="width:140px" />
+          <button class="btn primary sm" type="submit" title="Create this app and issue its initial API key.">Add App</button>
         </form>
       </div>
       <div class="card">
@@ -1220,13 +1288,13 @@ export class RouteLLMApp {
             </tr>${isEd ? `<tr class="inline-edit-row"><td colspan="4">
               <form id="edit-app-form">
                 <div class="grid-2">
-                  <div class="field"><label>Allowed Models (* or comma-separated)</label><input id="ea-allowed" value="${esc((this.editingApp.allowed_models || ['*']).join(', '))}" placeholder="* or comma-separated models" /></div>
-                  <div class="field"><label>Requests / Minute (RPM, 0 = unlimited)</label><input id="ea-rpm" type="number" min="0" value="${this.editingApp.rpm_limit || 0}" /></div>
-                  <div class="field"><label>Tokens / Minute (TPM, 0 = unlimited)</label><input id="ea-tpm" type="number" min="0" value="${this.editingApp.tpm_limit || 0}" /></div>
-                  <div class="field"><label>Daily Token Limit (0 = unlimited)</label><input id="ea-daily" type="number" min="0" value="${this.editingApp.daily_token_limit || 0}" /></div>
+                  <div class="field"><label>Allowed Models (* or comma-separated)</label><input id="ea-allowed" value="${esc((this.editingApp.allowed_models || ['*']).join(', '))}" placeholder="* or comma-separated models" title="Comma-separated models/aliases/virtual models this app may call, or * for all." /></div>
+                  <div class="field"><label>Requests / Minute (RPM, 0 = unlimited)</label><input id="ea-rpm" type="number" min="0" value="${this.editingApp.rpm_limit || 0}" title="Max requests per minute allowed for this app (0 = unlimited)." /></div>
+                  <div class="field"><label>Tokens / Minute (TPM, 0 = unlimited)</label><input id="ea-tpm" type="number" min="0" value="${this.editingApp.tpm_limit || 0}" title="Max tokens per minute allowed for this app (0 = unlimited)." /></div>
+                  <div class="field"><label>Daily Token Limit (0 = unlimited)</label><input id="ea-daily" type="number" min="0" value="${this.editingApp.daily_token_limit || 0}" title="Max total tokens per day allowed for this app (0 = unlimited)." /></div>
                 </div>
                 <div class="row mt">
-                  <label><input id="ea-enabled" type="checkbox" ${this.editingApp.enabled !== false ? 'checked' : ''} /> Enabled</label>
+                  <label title="Uncheck to temporarily disable all API keys belonging to this app."><input id="ea-enabled" type="checkbox" ${this.editingApp.enabled !== false ? 'checked' : ''} /> Enabled</label>
                   <button class="btn primary sm" type="submit">Save App</button>
                   <button class="btn sm" type="button" id="ea-cancel">Cancel</button>
                 </div>
@@ -1288,6 +1356,7 @@ export class RouteLLMApp {
           <div class="field"><label>Circuit Cooldown (sec)</label><input id="g-cc" type="number" value="${g.circuit_cooldown_sec ?? 20}" title="Seconds to keep the circuit breaker open before probing the backend again." /></div>
           <div class="row" style="align-items:flex-end;padding-bottom:10px;">
             <button class="btn primary sm" type="submit">Save Group</button>
+            ${groups.some((x: any) => x.id === g.id) ? `<button class="btn sm" type="button" id="dup-group-btn">Duplicate</button>` : ''}
             <button class="btn sm" type="button" id="g-cancel">Cancel</button>
           </div>
         </form>`;
@@ -1341,6 +1410,7 @@ export class RouteLLMApp {
           </div>
           <div class="row" style="grid-column:1 / -1;">
             <button class="btn primary sm" type="submit">Save Endpoint</button>
+            ${!item._isNew && eps.some((x: any) => x.id === item.id) ? `<button class="btn sm" type="button" id="dup-ep-btn">Duplicate</button>` : ''}
             <button class="btn sm" type="button" id="cancel-ep-btn">Cancel</button>
           </div>
         </form>`;
@@ -1418,6 +1488,7 @@ export class RouteLLMApp {
             </div>
             <div class="row">
               <button class="btn primary sm" type="submit">Save Model</button>
+              ${!m._isNew && mods.some((x: any) => x.id === m.id) ? `<button class="btn sm" type="button" id="dup-mod-btn">Duplicate</button>` : ''}
               <button class="btn sm" type="button" id="cancel-mod-btn">Cancel</button>
             </div>
           </div>
@@ -1449,9 +1520,9 @@ export class RouteLLMApp {
         ${isAdmin ? `<button class="btn primary sm" id="new-virt-btn">+ Add Virtual Model</button>` : ''}
       </div>
       ${(() => {
-        const buildVirtForm = (v: any) => `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Virtual Model:</strong> A single public model name that automatically routes across an ordered list of aliases with failover/overflow. <em>Example:</em> Apps call <code>LLM:vision</code>, which tries <code>3090:vision</code> first and overflows to <code>5060ti:vision</code> when busy or down.</div><form id="virt-form" class="grid-2">
+        const buildVirtForm = (v: any) => `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Virtual Model:</strong> A single public model name that automatically routes across an ordered list of aliases or direct Endpoint Models with failover/overflow. <em>Example:</em> Apps call <code>LLM:vision</code>, which tries <code>3090:vision</code> first and overflows to <code>5060ti:vision</code> (or directly to Endpoint Model <code>basalt</code> using its configured defaults).</div><form id="virt-form" class="grid-2">
           <div class="field"><label>Public Name</label><input id="v-name" required value="${esc(v.name || '')}" placeholder="LLM:custom" title="Public model name apps send in API requests (e.g. LLM:thinking-tools)." /></div>
-          <div class="field"><label>Candidates (comma-separated ordered aliases)</label><input id="v-cands" required value="${esc((v.candidates || []).join(', '))}" placeholder="3090:instruct, 5060ti:instruct" title="Ordered list of alias names to try from primary to fallback." /></div>
+          <div class="field"><label>Candidates (aliases or endpoint models, comma-separated)</label><input id="v-cands" required value="${esc((v.candidates || []).join(', '))}" placeholder="3090:instruct, 5060ti:instruct, basalt" title="Ordered list of alias names OR Endpoint Model IDs/upstream names to try from primary to fallback. Endpoint Models use their own configured defaults." /></div>
           <div class="field"><label>Auto Max Bytes</label><input id="v-bytes" type="number" min="0" value="${v.auto_max_bytes ?? 0}" title="Raw HTTP JSON payload size cutoff (bytes) for secondary candidates. Includes base64 images. 0 = unlimited." /><span class="muted" style="font-size:10px;">Raw HTTP JSON payload bytes (includes base64 images). 0 = unlimited.</span></div>
           <div class="field"><label>Auto Max Tokens (est.)</label><input id="v-tokens" type="number" min="0" value="${v.auto_max_tokens ?? 0}" title="Estimated text-only prompt token cutoff (~4 chars/token, ignores base64 images) for secondary candidates. 0 = unlimited." /><span class="muted" style="font-size:10px;">Text-only estimate (~4 chars/tok, ignores base64 images). 0 = unlimited.</span></div>
           <div class="field" style="grid-column:1 / -1;"><label>Description</label><input id="v-desc" value="${esc(v.description || '')}" title="Optional short note displayed underneath the virtual model name." /></div>
@@ -1462,6 +1533,7 @@ export class RouteLLMApp {
             <label title="Only consider candidate models with Tools capability enabled."><input id="v-tools" type="checkbox" ${v.require_tools ? 'checked' : ''} /> Require Tools</label>
             <label title="Only consider candidate models with Reasoning capability enabled."><input id="v-reason" type="checkbox" ${v.require_reasoning ? 'checked' : ''} /> Require Reasoning</label>
             <button class="btn primary sm" type="submit">Save Virtual Model</button>
+            ${!v._isNew && virtuals.some((x: any) => x.id === v.id) ? `<button class="btn sm" type="button" id="dup-virt-btn">Duplicate</button>` : ''}
             <button class="btn sm" type="button" id="cancel-virt-btn">Cancel</button>
           </div>
         </form>`;
@@ -1604,7 +1676,7 @@ export class RouteLLMApp {
             </div>
             <div class="row" style="grid-column:1 / -1;">
               <label><input id="a-enabled" type="checkbox" ${item.enabled !== false ? 'checked' : ''} /> Enabled</label>
-              <label><input id="a-pinned" type="checkbox" ${item.pinned !== false ? 'checked' : ''} /> Pinned</label>
+              <label title="When checked, this alias is hidden from GET /v1/models discovery but can still be called directly or via Virtual Models."><input id="a-hidden-models" type="checkbox" ${item.hidden_from_models ? 'checked' : ''} /> Hide from /v1/models</label>
               <button class="btn primary sm" type="submit">Save Alias</button>
               ${!item._isNew ? `<button class="btn sm" type="button" id="dup-alias-btn">Duplicate</button>` : ''}
               <button class="btn sm" type="button" id="cancel-alias-btn">Cancel</button>
@@ -1615,7 +1687,7 @@ export class RouteLLMApp {
         ${ea && ea._isNew ? `<div class="card mb"><div class="card-title"><span>Add Alias</span></div>${buildAliasForm(ea)}</div>` : ''}
         <div class="card">
           <div class="table-wrap"><table>
-            <thead><tr>${isAdmin ? `<th style="width:32px;"><input type="checkbox" id="alias-sel-all" ${aliases.length && aliases.every((a: any) => this.selectedAliases.has(a.id)) ? 'checked' : ''} title="Select all aliases" /></th>` : ''}<th>Name</th><th>Model: ID (Upstream Model)</th><th>Pinned</th><th>Max Out</th><th>Params</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
+            <thead><tr>${isAdmin ? `<th style="width:32px;"><input type="checkbox" id="alias-sel-all" ${aliases.length && aliases.every((a: any) => this.selectedAliases.has(a.id)) ? 'checked' : ''} title="Select all aliases" /></th>` : ''}<th>Name</th><th>Model: ID (Upstream Model)</th><th>Max Out</th><th>Reasoning Budget</th><th>Parameters</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
             <tbody>${aliases.map((a: any) => {
               const d = a.defaults || {};
               const ap = a.additional_params || {};
@@ -1628,11 +1700,11 @@ export class RouteLLMApp {
               const isEditing = ea && !ea._isNew && ea.id === a.id;
               return `<tr>
                 ${isAdmin ? `<td><input type="checkbox" data-sel-alias="${esc(a.id)}" ${this.selectedAliases.has(a.id) ? 'checked' : ''} /></td>` : ''}
-                <td><strong>${esc(a.name)}</strong></td>
+                <td><strong>${esc(a.name)}</strong>${a.hidden_from_models ? ' <span class="pill" title="Hidden from GET /v1/models discovery">hidden</span>' : ''}</td>
                 <td>${esc(modelLabel(a.model_id))}</td>
-                <td>${a.pinned ? '<span class="pill accent">pinned</span>' : 'auto'}</td>
                 <td>${a.max_output_tokens || '—'}</td>
-                <td>t=${d.temperature ?? '—'} p=${d.top_p ?? '—'} k=${d.top_k ?? '—'} eff=${d.reasoning_effort ?? '—'} b=${d.reasoning_budget_tokens ?? '—'}${espTag}${extraTag}</td>
+                <td>${d.reasoning_budget_tokens ?? '—'}</td>
+                <td>t=${d.temperature ?? '—'} p=${d.top_p ?? '—'} k=${d.top_k ?? '—'} eff=${d.reasoning_effort ?? '—'}${espTag}${extraTag}</td>
                 ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-alias="${esc(a.id)}">Edit</button> <button class="btn sm danger" data-del-alias="${esc(a.id)}">Delete</button></div></td>` : ''}
               </tr>${isEditing ? `<tr class="inline-edit-row"><td colspan="${isAdmin ? 7 : 5}">${buildAliasForm(ea)}</td></tr>` : ''}`;
             }).join('')}</tbody>
@@ -2095,37 +2167,77 @@ export class RouteLLMApp {
             <a class="btn sm" href="/api/v1/config/export" target="_blank">Export Config</a>
           </div>
         </div>
-        <form id="backup-cfg-form" class="row mb" style="gap:12px;flex-wrap:wrap;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);">
-          <label title="Automatically create scheduled full DB + JSON config backups."><input id="bk-auto-en" type="checkbox" ${sto.auto_backup_enabled ? 'checked' : ''} /> Auto-backup</label>
-          <label class="muted">Schedule: <select id="bk-sched" title="How often auto-backups run.">
-            <option value="hourly" ${(sto.auto_backup_schedule || 'daily') === 'hourly' ? 'selected' : ''}>Hourly</option>
-            <option value="daily" ${(sto.auto_backup_schedule || 'daily') === 'daily' ? 'selected' : ''}>Daily</option>
-            <option value="weekly" ${(sto.auto_backup_schedule || 'daily') === 'weekly' ? 'selected' : ''}>Weekly</option>
-          </select></label>
-          <label class="muted">Time: <input id="bk-time" type="time" value="${esc(sto.auto_backup_time || '03:00')}" title="Time of day to run daily/weekly auto-backups." /></label>
-          <label class="muted">Keep max (auto only): <input id="bk-keep" type="number" min="0" max="500" value="${sto.backup_keep_count ?? 20}" style="width:72px;" title="Maximum number of auto-backups to retain (0 = unlimited). User config-edit, AI, and manual backups are never auto-deleted." /> <span style="font-size:10px;">(0 = all)</span></label>
-          <button class="btn primary sm" type="submit">Save Backup Policy</button>
+        <form id="backup-cfg-form" class="mb" style="display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);">
+          <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;">
+            <label title="Automatically create scheduled full DB + JSON config backups."><input id="bk-auto-en" type="checkbox" ${sto.auto_backup_enabled ? 'checked' : ''} /> Auto-backup (DB + Config)</label>
+            <label class="muted">Schedule: <select id="bk-sched" title="How often scheduled auto-backups run.">
+              <option value="hourly" ${(sto.auto_backup_schedule || 'daily') === 'hourly' ? 'selected' : ''}>Hourly</option>
+              <option value="daily" ${(sto.auto_backup_schedule || 'daily') === 'daily' ? 'selected' : ''}>Daily</option>
+              <option value="weekly" ${(sto.auto_backup_schedule || 'daily') === 'weekly' ? 'selected' : ''}>Weekly</option>
+            </select></label>
+            <label class="muted">Time: <input id="bk-time" type="time" value="${esc(sto.auto_backup_time || '03:00')}" title="Time of day to run daily/weekly auto-backups." /></label>
+          </div>
+          <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;">
+            <label class="muted">Keep Scheduled (auto): <input id="bk-keep" type="number" min="0" max="500" value="${sto.backup_keep_count ?? 20}" style="width:66px;" title="Max scheduled auto-backup pairs (DB+Config) to keep. 0 = unlimited." /></label>
+            <label class="muted">Keep Manual: <input id="bk-keep-manual" type="number" min="0" max="500" value="${sto.backup_keep_manual ?? 0}" style="width:66px;" title="Max manual backup pairs (DB+Config) to keep. 0 = unlimited." /></label>
+            <label class="muted">Keep User Edits: <input id="bk-keep-edit" type="number" min="0" max="500" value="${sto.backup_keep_edit ?? 0}" style="width:66px;" title="Max config-edit JSON backups to keep. 0 = unlimited." /></label>
+            <label class="muted">Keep AI Edits: <input id="bk-keep-ai" type="number" min="0" max="500" value="${sto.backup_keep_ai ?? 0}" style="width:66px;" title="Max AI edit JSON backups to keep. 0 = unlimited." /></label>
+            <span class="muted" style="font-size:10px;">(0 = keep all)</span>
+            <button class="btn primary sm" type="submit" style="margin-left:auto;">Save Backup Policy</button>
+          </div>
         </form>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Filename</th><th>Type</th><th>Format</th><th>Size</th><th>Created</th><th>Actions</th></tr></thead>
-          <tbody>${backupItems.length ? backupItems.map((b: any) => {
-            const mb = b.size_bytes >= 1048576 ? `${(b.size_bytes / 1048576).toFixed(2)} MB` : `${Math.round((b.size_bytes || 0) / 1024)} KB`;
-            const kindCls = b.kind === 'auto' ? 'ok' : b.kind === 'ai' ? 'accent' : b.kind === 'config-edit' ? 'warn' : '';
-            const fmt = (b.format || (String(b.name).endsWith('.json') ? 'json' : 'db')).toUpperCase();
-            return `<tr>
-              <td class="mono">${esc(b.name)}</td>
-              <td><span class="pill ${kindCls}">${esc(b.kind || 'legacy')}</span></td>
-              <td><span class="pill">${fmt === 'JSON' ? 'Config' : 'DB'}</span></td>
-              <td class="mono">${mb}</td>
-              <td>${esc(shortDate(b.modified_at))} ${esc(shortTime(b.modified_at))}</td>
-              <td><div class="row">
-                <a class="btn sm" href="/api/v1/backups/download/${encodeURIComponent(b.name)}" download="${esc(b.name)}">Download</a>
-                <button class="btn sm" type="button" data-restore-backup="${esc(b.name)}">Restore</button>
-                <button class="btn sm danger" type="button" data-del-backup="${esc(b.name)}">Delete</button>
-              </div></td>
-            </tr>`;
-          }).join('') : `<tr><td colspan="6" class="muted">No backups found yet. Click <strong>Create Backup</strong> to save one.</td></tr>`}</tbody>
-        </table></div>`,
+        <div class="row mb" style="gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="muted" style="font-size:11px;">Filter:</span>
+          ${([['all','All'],['auto','Scheduled'],['manual','Manual'],['ai','AI'],['config-edit','Config Edit']] as const).map(([k, lbl]) =>
+            `<button class="btn sm ${this.backupFilter === k ? 'primary' : ''}" type="button" data-bk-filter="${k}">${lbl}</button>`
+          ).join('')}
+        </div>
+        ${(() => {
+          const filteredItems = this.backupFilter === 'all' ? backupItems : backupItems.filter((b: any) => (b.kind || 'legacy') === this.backupFilter);
+          if (!filteredItems.length) return `<div class="muted" style="padding:10px;">No backups match this filter.</div>`;
+          const grpMap = new Map<string, { base: string; kind: string; mod: string; items: any[] }>();
+          for (const b of filteredItems) {
+            const base = String(b.name).replace(/\.(db|json)$/i, '');
+            let g = grpMap.get(base);
+            if (!g) {
+              g = { base, kind: b.kind || 'legacy', mod: b.modified_at, items: [] };
+              grpMap.set(base, g);
+            }
+            if (b.modified_at > g.mod) g.mod = b.modified_at;
+            g.items.push(b);
+          }
+          const groupsList = Array.from(grpMap.values()).sort((a, b) => (b.mod || '').localeCompare(a.mod || ''));
+          return groupsList.map((g) => {
+            const kindCls = g.kind === 'auto' ? 'ok' : g.kind === 'ai' ? 'accent' : g.kind === 'config-edit' ? 'warn' : '';
+            const sorted = [...g.items].sort((a, b) => (a.format === 'json' ? -1 : 1) - (b.format === 'json' ? -1 : 1));
+            return `<div class="backup-group">
+              <div class="backup-group-head">
+                <div class="row" style="gap:8px;">
+                  <span class="pill ${kindCls}">${esc(g.kind)}</span>
+                  <strong class="mono">${esc(g.base)}</strong>
+                  <span class="muted" style="font-size:11px;">${sorted.length === 2 ? 'Config + DB' : (sorted[0]?.format === 'json' ? 'Config only' : 'DB only')}</span>
+                </div>
+                <span class="muted" style="font-size:11px;">${esc(shortDate(g.mod))} ${esc(shortTime(g.mod))}</span>
+              </div>
+              ${sorted.map((b: any) => {
+                const mb = b.size_bytes >= 1048576 ? `${(b.size_bytes / 1048576).toFixed(2)} MB` : `${Math.round((b.size_bytes || 0) / 1024)} KB`;
+                const isJSON = (b.format || (String(b.name).endsWith('.json') ? 'json' : 'db')) === 'json';
+                return `<div class="backup-group-row">
+                  <div class="row" style="gap:8px;min-width:0;">
+                    <span class="pill">${isJSON ? 'Config' : 'DB'}</span>
+                    <span class="mono" style="overflow-wrap:anywhere;">${esc(b.name)}</span>
+                  </div>
+                  <div class="row" style="gap:8px;">
+                    <span class="mono muted">${mb}</span>
+                    <a class="btn sm" href="/api/v1/backups/download/${encodeURIComponent(b.name)}" download="${esc(b.name)}">Download</a>
+                    <button class="btn sm" type="button" data-restore-backup="${esc(b.name)}">Restore</button>
+                    <button class="btn sm danger" type="button" data-del-backup="${esc(b.name)}">Delete</button>
+                  </div>
+                </div>`;
+              }).join('')}
+            </div>`;
+          }).join('');
+        })()}`,
       },
       {
         key: 'config',
@@ -2996,6 +3108,19 @@ export class RouteLLMApp {
       void this.render();
     });
     this.root.querySelector('#g-cancel')?.addEventListener('click', () => { this.editingGroup = null; void this.render(); });
+    this.root.querySelector('#dup-group-btn')?.addEventListener('click', () => {
+      if (!this.editingGroup) return;
+      const g = structuredClone(this.editingGroup);
+      const existing = new Set((this.cachedSnap?.groups || []).map((x: any) => x.id));
+      let n = 1;
+      let newID = `${g.id}-copy-${n}`;
+      while (existing.has(newID)) { n++; newID = `${g.id}-copy-${n}`; }
+      g.id = newID;
+      g.name = `${g.name || g.id} Copy ${n}`;
+      this.origEditID = '';
+      this.editingGroup = g;
+      void this.render();
+    });
     this.root.querySelectorAll('button[data-edit-group]').forEach((b) => b.addEventListener('click', () => {
       const id = (b as HTMLElement).dataset.editGroup!;
       if (this.editingGroup && this.editingGroup.id === id) { this.editingGroup = null; this.origEditID = ''; void this.render(); return; }
@@ -3136,6 +3261,33 @@ export class RouteLLMApp {
       void this.render();
     };
     this.root.querySelector('#req-filter-btn')?.addEventListener('click', applyReqFilter);
+    this.root.querySelector('#req-clear-btn')?.addEventListener('click', () => {
+      this.reqSearch = '';
+      this.reqPage = 0;
+      void this.render();
+    });
+    this.root.querySelector('#ov-latest-grp-btn')?.addEventListener('click', () => { this.showLatestGrpMenu = !this.showLatestGrpMenu; void this.render(); });
+    this.root.querySelector('#ov-latest-grp-cancel')?.addEventListener('click', () => { this.showLatestGrpMenu = false; void this.render(); });
+    this.root.querySelector('#ov-recent-grp-btn')?.addEventListener('click', () => { this.showRecentGrpMenu = !this.showRecentGrpMenu; void this.render(); });
+    this.root.querySelector('#ov-recent-grp-cancel')?.addEventListener('click', () => { this.showRecentGrpMenu = false; void this.render(); });
+    this.root.querySelectorAll('input[data-ov-latest-grp]').forEach((el) => el.addEventListener('change', (e) => {
+      const inp = e.target as HTMLInputElement;
+      const gid = inp.dataset.ovLatestGrp!;
+      if (inp.checked) delete this.ovLatestHiddenGroups[gid]; else this.ovLatestHiddenGroups[gid] = true;
+      localStorage.setItem('routellm_ov_latest_hide_grp', JSON.stringify(this.ovLatestHiddenGroups));
+      void this.render();
+    }));
+    this.root.querySelectorAll('input[data-ov-recent-grp]').forEach((el) => el.addEventListener('change', (e) => {
+      const inp = e.target as HTMLInputElement;
+      const gid = inp.dataset.ovRecentGrp!;
+      if (inp.checked) delete this.ovRecentHiddenGroups[gid]; else this.ovRecentHiddenGroups[gid] = true;
+      localStorage.setItem('routellm_ov_recent_hide_grp', JSON.stringify(this.ovRecentHiddenGroups));
+      void this.render();
+    }));
+    this.root.querySelectorAll('button[data-bk-filter]').forEach((b) => b.addEventListener('click', () => {
+      this.backupFilter = ((b as HTMLElement).dataset.bkFilter || 'all') as any;
+      void this.render();
+    }));
     this.root.querySelector('#req-apply-dates')?.addEventListener('click', applyReqFilter);
     this.root.querySelector('#req-search')?.addEventListener('keydown', (e) => {
       if ((e as KeyboardEvent).key === 'Enter') { e.preventDefault(); applyReqFilter(); }
@@ -3453,6 +3605,9 @@ export class RouteLLMApp {
       snap.storage.auto_backup_schedule = (this.root.querySelector('#bk-sched') as HTMLSelectElement | null)?.value || 'daily';
       snap.storage.auto_backup_time = (this.root.querySelector('#bk-time') as HTMLInputElement | null)?.value || '03:00';
       snap.storage.backup_keep_count = Math.max(0, Number((this.root.querySelector('#bk-keep') as HTMLInputElement | null)?.value) || 0);
+      snap.storage.backup_keep_manual = Math.max(0, Number((this.root.querySelector('#bk-keep-manual') as HTMLInputElement | null)?.value) || 0);
+      snap.storage.backup_keep_edit = Math.max(0, Number((this.root.querySelector('#bk-keep-edit') as HTMLInputElement | null)?.value) || 0);
+      snap.storage.backup_keep_ai = Math.max(0, Number((this.root.querySelector('#bk-keep-ai') as HTMLInputElement | null)?.value) || 0);
       try {
         await this.saveSnapshot(snap, 'Update auto-backup policy');
         this.notify('Saved backup policy.');
@@ -3622,6 +3777,21 @@ export class RouteLLMApp {
       void this.render();
     });
     this.root.querySelector('#cancel-ep-btn')?.addEventListener('click', () => { this.editingEndpoint = null; void this.render(); });
+    this.root.querySelector('#dup-ep-btn')?.addEventListener('click', () => {
+      if (!this.editingEndpoint) return;
+      const item = structuredClone(this.editingEndpoint);
+      const existing = new Set((this.cachedSnap?.endpoints || []).map((x: any) => x.id));
+      let n = 1;
+      let newID = `${item.id}-copy-${n}`;
+      while (existing.has(newID)) { n++; newID = `${item.id}-copy-${n}`; }
+      item.id = newID;
+      item.name = `${item.name || item.id} Copy ${n}`;
+      item._isNew = true;
+      delete item.has_api_key;
+      this.origEditID = '';
+      this.editingEndpoint = item;
+      void this.render();
+    });
     this.root.querySelectorAll('button[data-edit-ep]').forEach((b) => b.addEventListener('click', () => {
       const id = (b as HTMLElement).dataset.editEp!;
       if (this.editingEndpoint && !this.editingEndpoint._isNew && this.editingEndpoint.id === id) { this.editingEndpoint = null; this.origEditID = ''; void this.render(); return; }
@@ -3717,6 +3887,20 @@ export class RouteLLMApp {
       void this.render();
     });
     this.root.querySelector('#cancel-mod-btn')?.addEventListener('click', () => { this.editingModel = null; void this.render(); });
+    this.root.querySelector('#dup-mod-btn')?.addEventListener('click', () => {
+      if (!this.editingModel) return;
+      const item = structuredClone(this.editingModel);
+      const existing = new Set((this.cachedSnap?.models || []).map((x: any) => x.id));
+      let n = 1;
+      let newID = `${item.id}-copy-${n}`;
+      while (existing.has(newID)) { n++; newID = `${item.id}-copy-${n}`; }
+      item.id = newID;
+      item.display_name = `${item.display_name || item.id} Copy ${n}`;
+      item._isNew = true;
+      this.origEditID = '';
+      this.editingModel = item;
+      void this.render();
+    });
     this.root.querySelector('#mod-detect-btn')?.addEventListener('click', async () => {
       const epID = (this.root.querySelector('#mod-ep') as HTMLSelectElement)?.value;
       if (!epID) return;
@@ -3827,6 +4011,20 @@ export class RouteLLMApp {
       void this.render();
     });
     this.root.querySelector('#cancel-virt-btn')?.addEventListener('click', () => { this.editingVirtual = null; void this.render(); });
+    this.root.querySelector('#dup-virt-btn')?.addEventListener('click', () => {
+      if (!this.editingVirtual) return;
+      const item = structuredClone(this.editingVirtual);
+      const existing = new Set((this.cachedSnap?.virtual_models || []).map((x: any) => x.name));
+      let n = 1;
+      let newName = `${item.name}-copy-${n}`;
+      while (existing.has(newName)) { n++; newName = `${item.name}-copy-${n}`; }
+      item.id = 'v-' + Math.random().toString(36).slice(2, 8);
+      item.name = newName;
+      item._isNew = true;
+      this.origEditID = '';
+      this.editingVirtual = item;
+      void this.render();
+    });
     this.root.querySelectorAll('button[data-edit-virt]').forEach((b) => b.addEventListener('click', () => {
       const id = (b as HTMLElement).dataset.editVirt!;
       if (this.editingVirtual && !this.editingVirtual._isNew && this.editingVirtual.id === id) { this.editingVirtual = null; void this.render(); return; }
@@ -3874,7 +4072,7 @@ export class RouteLLMApp {
 
     // --- Aliases CRUD ---
     this.root.querySelector('#new-alias-btn')?.addEventListener('click', () => {
-      this.editingAlias = { _isNew: true, id: 'a-' + Math.random().toString(36).slice(2, 8), model_id: this.cachedSnap?.models?.[0]?.id || '', pinned: true, enabled: true, max_output_tokens: 16384, defaults: { temperature: 0.7, top_p: 0.8, reasoning_effort: 'none', reasoning_budget_tokens: 0, presence_penalty: 0 } };
+      this.editingAlias = { _isNew: true, id: 'a-' + Math.random().toString(36).slice(2, 8), model_id: this.cachedSnap?.models?.[0]?.id || '', enabled: true, max_output_tokens: 16384, defaults: { temperature: 0.7, top_p: 0.8, reasoning_effort: 'none', reasoning_budget_tokens: 0, presence_penalty: 0 } };
       void this.render();
     });
     this.root.querySelector('#cancel-alias-btn')?.addEventListener('click', () => { this.editingAlias = null; void this.render(); });
@@ -3964,7 +4162,7 @@ export class RouteLLMApp {
           model_id: a.model_id,
           max_input_tokens: a.max_input_tokens || 0,
           max_output_tokens: a.max_output_tokens || 0,
-          pinned: a.pinned !== false,
+          hidden_from_models: Boolean(a.hidden_from_models),
           enabled: a.enabled !== false,
           defaults: structuredClone(a.defaults || {}),
           additional_params: a.additional_params ? structuredClone(a.additional_params) : undefined,
@@ -3993,7 +4191,7 @@ export class RouteLLMApp {
           model_id: e.model_id || '',
           max_input_tokens: e.max_input_tokens || 0,
           max_output_tokens: e.max_output_tokens || 0,
-          pinned: e.pinned !== false,
+          hidden_from_models: Boolean(e.hidden_from_models),
           enabled: e.enabled !== false,
           defaults: structuredClone(e.defaults || {}),
         };
@@ -4023,7 +4221,7 @@ export class RouteLLMApp {
         model_id: a.model_id,
         max_input_tokens: a.max_input_tokens || 0,
         max_output_tokens: a.max_output_tokens || 0,
-        pinned: a.pinned !== false,
+        hidden_from_models: Boolean(a.hidden_from_models),
         enabled: a.enabled !== false,
         defaults: structuredClone(a.defaults || {}),
         additional_params: a.additional_params ? structuredClone(a.additional_params) : undefined,
@@ -4189,7 +4387,7 @@ export class RouteLLMApp {
         model_id: (this.root.querySelector('#a-model') as HTMLSelectElement).value,
         max_output_tokens: Number((this.root.querySelector('#a-maxout') as HTMLInputElement).value) || 0,
         enabled: (this.root.querySelector('#a-enabled') as HTMLInputElement).checked,
-        pinned: (this.root.querySelector('#a-pinned') as HTMLInputElement).checked,
+        hidden_from_models: (this.root.querySelector('#a-hidden-models') as HTMLInputElement).checked,
         additional_params_mode: addMode,
         defaults: nextDefaults,
       };

@@ -125,6 +125,18 @@ func (s *Store) ComputePowerSummaryFromHourly(fromISO, toISO string, cfg config.
 		powSum  float64
 		samples int
 	}{}
+	filterActive := len(cfg.IncludedGPUs) > 0
+	included := map[string]bool{}
+	for _, g := range cfg.IncludedGPUs {
+		included[g] = true
+	}
+	isGPUIncluded := func(uuid, name string) bool {
+		if !filterActive {
+			return true
+		}
+		return included[uuid] || (name != "" && included[name])
+	}
+
 	hourCount := 0
 	for rows.Next() {
 		var hourUTC, tierName, gpuJSON string
@@ -134,12 +146,10 @@ func (s *Store) ComputePowerSummaryFromHourly(fromISO, toISO string, cfg config.
 			return ps, hourCount, err
 		}
 		hourCount++
-		ps.TotalKWh += kwh
-		ps.TotalCost += cost
-		ps.SampleCount += samples
 		if peakW > ps.PeakPowerW {
 			ps.PeakPowerW = peakW
 		}
+		ps.SampleCount += samples
 		if tierName == "" {
 			tierName = "Default"
 		}
@@ -148,6 +158,45 @@ func (s *Store) ComputePowerSummaryFromHourly(fromISO, toISO string, cfg config.
 			tc = &sysinfo.TierCost{Name: tierName, RatePerKWh: rate}
 			tierMap[tierName] = tc
 		}
+
+		// When specific GPUs are selected, sum only those GPUs into totals & tiers.
+		if filterActive && gpuJSON != "" {
+			gm := map[string]GPUHourlyEntry{}
+			if json.Unmarshal([]byte(gpuJSON), &gm) == nil {
+				var hrKWh, hrCost float64
+				for uuid, ge := range gm {
+					if !isGPUIncluded(uuid, ge.Name) {
+						continue
+					}
+					hrKWh += ge.KWh
+					hrCost += ge.Cost
+					ga, ok := gpuAcc[uuid]
+					if !ok {
+						ga = &struct {
+							cost    sysinfo.GPUPowerCost
+							powSum  float64
+							samples int
+						}{cost: sysinfo.GPUPowerCost{UUID: uuid, Name: ge.Name}}
+						gpuAcc[uuid] = ga
+					}
+					if ge.Name != "" {
+						ga.cost.Name = ge.Name
+					}
+					ga.cost.KWh += ge.KWh
+					ga.cost.Cost += ge.Cost
+					ga.powSum += ge.PowerW
+					ga.samples += ge.Samples
+				}
+				ps.TotalKWh += hrKWh
+				ps.TotalCost += hrCost
+				tc.KWh += hrKWh
+				tc.Cost += hrCost
+				continue
+			}
+		}
+
+		ps.TotalKWh += kwh
+		ps.TotalCost += cost
 		tc.KWh += kwh
 		tc.Cost += cost
 

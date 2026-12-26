@@ -6,10 +6,10 @@ Derived from `./references/config.yaml` and `./references/router.py` (all creden
 
 | Backend Group | Endpoint ID | Direct Base URL | Auth Secret Ref | Upstream Model ID | Configured Context | Capacity (Slots) | Notes |
 |---|---|---|---|---|---:|---:|---|
-| `strata` (primary / RTX 3090) | `ep-strata` | `http://192.168.29.235:18020/v1` | `env:STRATA_API_KEY` | `qwen3.8-flash-next` | 262144 | 1 | Always pinned for `3090:*`. Preferred primary for `LLM:*`. |
-| `basalt` (secondary / RTX 5060 Ti) | `ep-basalt` | `http://192.168.29.235:18028/v1` | none (optional `env:BASALT_API_KEY`) | `qwen4-35b-a3b` | 262144 (config `model_info.max_tokens`), 131072 safe default in brief | 2 | Always pinned for `5060ti:*`. Secondary overflow for `LLM:*`. Supports vendor `POST /v1/unload`. May unload while Tdarr uses GPU. |
+| `strata` (primary / RTX 3090) | `ep-strata` | `http://192.168.1.10:18020/v1` | `env:STRATA_API_KEY` | `qwen3.8-flash-next` | 262144 | 1 | Always pinned for `3090:*`. Preferred primary for `LLM:*`. |
+| `basalt` (secondary / RTX 5060 Ti) | `ep-basalt` | `http://192.168.1.10:18028/v1` | none (optional `env:BASALT_API_KEY`) | `qwen4-35b-a3b` | 262144 (config `model_info.max_tokens`), 131072 safe default in brief | 2 | Always pinned for `5060ti:*`. Secondary overflow for `LLM:*`. Supports vendor `POST /v1/unload`. May unload while Tdarr uses GPU. |
 
-> **Migration note**: In `references/config.yaml`, all aliases pointed to the intermediate Python router at `http://192.168.29.235:18024/{auto,primary,secondary}/v1` using `STRATA_API_KEY`. routeLLM absorbs that router directly and connects to `:18020/v1` and `:18028/v1`.
+> **Migration note**: In `references/config.yaml`, all aliases pointed to the intermediate Python router at `http://192.168.1.10:18024/{auto,primary,secondary}/v1` using `STRATA_API_KEY`. routeLLM absorbs that router directly and connects to `:18020/v1` and `:18028/v1`.
 
 ## Complete Alias Inventory (24 Aliases)
 
@@ -67,7 +67,7 @@ Derived from `./references/config.yaml` and `./references/router.py` (all creden
 ## Known Apps (from Grafana Screenshot)
 
 Seed-ready optional app labels (no keys hardcoded — operator imports or generates keys in the UI/API):
-- `Hermes`, `Frigate`, `Hindsight`, `Home Assistant`, `meetily-server`, `VectorDash`, `n8n`, `Sure`, `Degoog`
+- `Open WebUI`, `Home Assistant`, `n8n`, and other OpenAI-compatible clients
 
 ## Unsupported / Intentionally Omitted LiteLLM Settings
 

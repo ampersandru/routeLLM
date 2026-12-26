@@ -248,7 +248,7 @@ func mcpToolDefs() []map[string]any {
 				"properties": map[string]any{
 					"id":               map[string]any{"type": "string"},
 					"name":             map[string]any{"type": "string"},
-					"url":              map[string]any{"type": "string", "description": "Base URL of helper node, e.g. http://192.168.29.100:18030"},
+					"url":              map[string]any{"type": "string", "description": "Base URL of helper node, e.g. http://192.168.1.20:18030"},
 					"api_key":          map[string]any{"type": "string", "description": "Bearer API key from helper node (stored encrypted)."},
 					"enabled":          map[string]any{"type": "boolean"},
 					"show_in_overview": map[string]any{"type": "boolean"},

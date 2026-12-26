@@ -460,6 +460,7 @@ func (s *Server) registerRoutes() {
 
 	// Dashboard & Admin API
 	s.mux.HandleFunc("GET /api/v1/overview", s.requireSession(false, s.handleOverview))
+	s.mux.HandleFunc("GET /api/v1/self/stats", s.requireSession(false, s.handleSelfStats))
 	s.mux.HandleFunc("GET /api/v1/system", s.requireSession(false, s.handleSystem))
 	s.mux.HandleFunc("GET /api/v1/requests", s.requireSession(false, s.handleListRequests))
 	s.mux.HandleFunc("GET /api/v1/requests/export", s.requireSession(false, s.handleExportRequests))
@@ -878,7 +879,29 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, sess sto
 	if lim, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && lim > 0 && lim <= 200 {
 		recentLimit = lim
 	}
-	recent, _, _ := s.store.QueryRequests(store.RequestFilter{Limit: recentLimit})
+	splitCSV := func(raw string) []string {
+		if strings.TrimSpace(raw) == "" {
+			return nil
+		}
+		var out []string
+		for _, p := range strings.Split(raw, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	recentExclude := splitCSV(r.URL.Query().Get("exclude_groups"))
+	latestExclude := splitCSV(r.URL.Query().Get("latest_exclude_groups"))
+	recent, _, _ := s.store.QueryRequests(store.RequestFilter{Limit: recentLimit, ExcludeGroups: recentExclude})
+	var latestReq *proxy.RequestRecord
+	if len(latestExclude) == 0 && len(recentExclude) == 0 && len(recent) > 0 {
+		cp := recent[0]
+		latestReq = &cp
+	} else if rows, _, err := s.store.QueryRequests(store.RequestFilter{Limit: 1, ExcludeGroups: latestExclude}); err == nil && len(rows) > 0 {
+		cp := rows[0]
+		latestReq = &cp
+	}
 	ok, dropped, dbErr := s.store.Health()
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -900,10 +923,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, sess sto
 			"error":        dbErr,
 		},
 		"stats_24h":       stats24h,
+		"latest_request":  latestReq,
 		"recent_requests": recent,
 		"endpoints":       snap.Endpoints,
 		"system":          s.lastSys.Load(),
 		"helpers":         s.helperSystems("overview"),
+		"process":         readSelfProcessStats(),
 	})
 }
 
@@ -934,12 +959,35 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request, sess store
 	if hrCnt == 0 {
 		powerSum = sysinfo.ComputePowerSummary(samples, snap.Power)
 	}
+	// Also return the union of all known GPUs (live + historic) so System settings can toggle any GPU.
+	allKnownMap := map[string]string{}
+	if cur := s.lastSys.Load(); cur != nil {
+		for _, g := range cur.GPUs {
+			if g.UUID != "" && !g.Offline {
+				allKnownMap[g.UUID] = g.Name
+			}
+		}
+	}
+	if allPS, _, err := s.store.ComputePowerSummaryFromHourly(from, to, config.PowerConfig{}); err == nil {
+		for _, g := range allPS.ByGPU {
+			if g.UUID != "" {
+				if _, exists := allKnownMap[g.UUID]; !exists {
+					allKnownMap[g.UUID] = g.Name
+				}
+			}
+		}
+	}
+	knownGPUs := make([]map[string]string, 0, len(allKnownMap))
+	for uuid, name := range allKnownMap {
+		knownGPUs = append(knownGPUs, map[string]string{"uuid": uuid, "name": name})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"current":       s.lastSys.Load(),
 		"helpers":       s.helperSystems("system"),
 		"samples":       samples,
 		"power_summary": powerSum,
 		"power_config":  snap.Power,
+		"known_gpus":    knownGPUs,
 		"telemetry":     snap.Telemetry,
 	})
 }

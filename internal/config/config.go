@@ -25,7 +25,7 @@ type AliasProfileEntry struct {
 	ModelID              string          `json:"model_id,omitempty" yaml:"model_id,omitempty"`
 	MaxInputTokens       int             `json:"max_input_tokens,omitempty" yaml:"max_input_tokens,omitempty"`
 	MaxOutputTokens      int             `json:"max_output_tokens,omitempty" yaml:"max_output_tokens,omitempty"`
-	Pinned               *bool           `json:"pinned,omitempty" yaml:"pinned,omitempty"`
+	HiddenFromModels     *bool           `json:"hidden_from_models,omitempty" yaml:"hidden_from_models,omitempty"`
 	Enabled              *bool           `json:"enabled,omitempty" yaml:"enabled,omitempty"`
 	Defaults             map[string]any  `json:"defaults,omitempty" yaml:"defaults,omitempty"`
 	AdditionalParams     map[string]any  `json:"additional_params,omitempty" yaml:"additional_params,omitempty"`
@@ -196,7 +196,10 @@ type StorageConfig struct {
 	AutoBackupEnabled     bool   `json:"auto_backup_enabled,omitempty" yaml:"auto_backup_enabled,omitempty"`
 	AutoBackupSchedule    string `json:"auto_backup_schedule,omitempty" yaml:"auto_backup_schedule,omitempty"` // hourly | daily | weekly
 	AutoBackupTime        string `json:"auto_backup_time,omitempty" yaml:"auto_backup_time,omitempty"`         // HH:MM (default 03:00)
-	BackupKeepCount       int    `json:"backup_keep_count,omitempty" yaml:"backup_keep_count,omitempty"`             // max auto-backups to keep (0 = unlimited)
+	BackupKeepCount       int    `json:"backup_keep_count,omitempty" yaml:"backup_keep_count,omitempty"`             // max scheduled auto-backup pairs to keep (0 = unlimited)
+	BackupKeepManual      int    `json:"backup_keep_manual,omitempty" yaml:"backup_keep_manual,omitempty"`           // max manual backup pairs to keep (0 = unlimited)
+	BackupKeepEdit        int    `json:"backup_keep_edit,omitempty" yaml:"backup_keep_edit,omitempty"`               // max user config-edit backups to keep (0 = unlimited)
+	BackupKeepAI          int    `json:"backup_keep_ai,omitempty" yaml:"backup_keep_ai,omitempty"`                   // max AI edit backups to keep (0 = unlimited)
 	RequestRetentionHours int    `json:"request_retention_hours,omitempty" yaml:"request_retention_hours,omitempty"` // raw request row retention in hours (0 = all; stats_hourly preserved)
 }
 
@@ -306,7 +309,7 @@ type Alias struct {
 	AdditionalParamsMode string         `json:"additional_params_mode,omitempty" yaml:"additional_params_mode,omitempty"` // defaults | override
 	AllowedOverrides     []string       `json:"allowed_overrides,omitempty" yaml:"allowed_overrides,omitempty"`
 	LockedFields         []string       `json:"locked_fields,omitempty" yaml:"locked_fields,omitempty"`
-	Pinned               bool           `json:"pinned" yaml:"pinned"`
+	HiddenFromModels     bool           `json:"hidden_from_models,omitempty" yaml:"hidden_from_models,omitempty"`
 	Enabled              bool           `json:"enabled" yaml:"enabled"`
 }
 
@@ -587,7 +590,7 @@ func (s *Snapshot) PublicModelNames() []string {
 		}
 	}
 	for _, a := range s.Aliases {
-		if a.Enabled {
+		if a.Enabled && !a.HiddenFromModels {
 			out = append(out, a.Name)
 		}
 	}

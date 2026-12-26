@@ -435,3 +435,17 @@ body { padding-bottom: 28px; }
   animation: aiSpin 0.8s linear infinite;
 }
 @keyframes aiSpin { to { transform: rotate(360deg); } }
+.backup-group {
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); margin-bottom: 10px; overflow: hidden;
+}
+.backup-group-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.backup-group-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 11.5px;
+}
+.backup-group-row:last-child { border-bottom: none; }

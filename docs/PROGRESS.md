@@ -29,8 +29,8 @@
 - [ ] **Phase 6: Parallel evaluation and handoff**
   - [ ] Multi-stage `linux/amd64` Docker build (Go + Vite/TS, non-root)
   - [ ] Dev Compose (`18030:8080`, named SQLite volume, mock upstreams)
-  - [ ] Unraid/Dockhand Compose (`18030:8080`, `/data` appdata bind, read-only root, secret env)
-  - [ ] PowerShell (Windows dev) & Bash (Unraid) deployment/export/import/rollback docs
+  - [ ] Linux/Docker Compose (`18030:8080`, `/data` appdata bind, read-only root, secret env)
+  - [ ] PowerShell (Windows dev) & Bash (Linux) deployment/export/import/rollback docs
 
 ## Key Architecture Decisions
 
@@ -43,6 +43,6 @@
 4. **Honest metrics**:
    Missing usage is stored as `NULL` (unknown), never `0`. Draft acceptance and expert VRAM % are nullable per-request fields populated only when an upstream adapter returns correlated values. Router-observed TTFT is tracked separately from upstream TTFT.
 5. **Advisory optional GPU telemetry**:
-   Docker Desktop does not expose Unraid GPU VRAM. Telemetry is disabled by default (`mode: disabled`), supports `mock` for automated tests, and `http` for an optional authenticated read-only agent on Unraid. When unloaded Basalt has unavailable/stale/insufficient VRAM, auto-overflow skips Basalt and queues Strata.
+   Docker Desktop does not expose host GPU VRAM. Telemetry is disabled by default (`mode: disabled`), supports `mock` for automated tests, `local` for direct GPU passthrough, and `http` for an optional authenticated read-only agent. When unloaded Basalt has unavailable/stale/insufficient VRAM, auto-overflow skips Basalt and queues Strata.
 6. **Zero secret leakage**:
    Reference credentials are never written to code, configs, tests, docs, or logs. All secrets use `env:` or `file:` references or encrypted/hashed storage.

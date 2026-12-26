@@ -1,27 +1,31 @@
-# Unraid / Dockhand Compose configuration for routeLLM (parallel evaluation on port 18030).
-# Uses local Unraid SSD appdata for SQLite (/data) — NEVER SMB/NFS.
-# No privileged mode, no Docker socket, no GPU runtime required by default.
+# Example Docker Compose configuration for routeLLM.
+# Uses a local directory bind for SQLite (/data) — avoid SMB/NFS for active databases.
+# No privileged mode, no Docker socket, and no GPU runtime required by default.
 
 services:
   routellm:
-    image: routellm:0.1.0
+    image: routellm:latest
+    # Uncomment to build locally instead of using a pre-loaded image:
+    # build:
+    #   context: .
+    #   target: runtime
     container_name: routellm
     ports:
       - "18030:8080"
     environment:
-      TZ: "America/Los_Angeles"
+      TZ: "UTC"
       ROUTELLM_DATA_DIR: "/data"
       ROUTELLM_LISTEN_ADDR: "0.0.0.0:8080"
-      # Provide your real Strata API key in Dockhand env/secrets (never commit secrets).
-      STRATA_API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in Dockhand environment}"
-      # Optional: leave blank when Basalt requires no API key.
+      # Optional: upstream endpoint API keys referenced via env:VAR_NAME in config.
+      STRATA_API_KEY: "${STRATA_API_KEY:-}"
       BASALT_API_KEY: "${BASALT_API_KEY:-}"
-      # Optional installation secret for HMAC-digesting app API keys (auto-generated in /data/.secret_key if omitted).
+      # Optional: installation secret for HMAC-digesting app API keys
+      # (auto-generated in /data/.secret_key if omitted).
       ROUTELLM_SECRET_KEY: "${ROUTELLM_SECRET_KEY:-}"
-      # Optional telemetry agent (disabled by default until configured on Unraid).
+      # Telemetry mode: disabled | local | http | mock
       ROUTELLM_TELEMETRY_MODE: "disabled"
     volumes:
-      - /mnt/user/appdata/routellm:/data
+      - ./data:/data
     read_only: true
     tmpfs:
       - /tmp:size=64m
