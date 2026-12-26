@@ -30,6 +30,7 @@ export class RouteLLMApp {
   private refreshSec = Number(localStorage.getItem('routellm_refresh_sec')) || 5;
   private showRevoked = false;
   private selectedReq: any = null;
+  private renderedReqById: Map<string, any> = new Map();
   private lastLatestReqID = '';
   private backupFilter: 'all' | 'auto' | 'manual' | 'ai' | 'config-edit' = 'all';
   private ovLatestHiddenGroups: Record<string, boolean> = (() => { try { return JSON.parse(localStorage.getItem('routellm_ov_latest_hide_grp') || '{}'); } catch { return {}; } })();
@@ -68,13 +69,18 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.15.0';
+  private appVersion = '1.15.7';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
-  private cardLayouts: Record<string, { order: number[]; spans: Record<number, number>; hidden: number[]; min: number[] }> = JSON.parse(localStorage.getItem('routellm_card_layouts') || '{}');
+  private cardLayouts: Record<string, { order: string[]; spans: Record<string, number>; hidden: string[]; min: string[] }> = (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('routellm_card_layouts_v4') || '{}');
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch { return {}; }
+  })();
   private layoutBackup = '';
   private showWidgetPicker: string | null = null; // custom section id
-  private dragIdx: number | null = null;
+  private dragKey: string | null = null;
   private touDraft: any[] | null = null;
   private origEditID = '';
   private simResult: any = null;
@@ -170,6 +176,7 @@ export class RouteLLMApp {
       // Avoid clobbering form inputs while the user is typing on System/Settings.
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (this.selectedReq || this.aiOpen || this.aiBusy || this.layoutEdit) return;
       if (this.tab === 'overview' || this.tab === 'system') void this.render();
     }, ms);
   }
@@ -346,7 +353,7 @@ export class RouteLLMApp {
         </div></div>`;
       })() : ''}
       <footer class="statusbar">
-        <span><a href="https://github.com/ampersandru/routeLLM" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;">routeLLM v${esc(this.appVersion)}</a><span id="sb-self-stats">${this.selfMemMiB > 0 ? ` · MEM ${this.selfMemMiB.toFixed(1)} MiB · CPU ${this.selfCPUPct.toFixed(1)}%` : ''}</span></span>
+        <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"><a href="https://github.com/ampersandru/routeLLM" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;">routeLLM v${esc(this.appVersion)}</a><span id="sb-self-stats">${this.selfMemMiB > 0 ? ` · MEM ${this.selfMemMiB.toFixed(1)} MiB · CPU ${this.selfCPUPct.toFixed(1)}%` : ''}</span><span style="opacity:0.6;">·</span><code class="mono" style="font-size:11px;color:inherit;" title="routeLLM OpenAI-compatible API endpoint">${esc(`${window.location.origin}/v1`)}</code><button type="button" id="copy-base-url" data-url="${esc(`${window.location.origin}/v1`)}" title="Copy API endpoint URL" aria-label="Copy API endpoint URL" style="background:none;border:none;color:inherit;padding:2px;cursor:pointer;display:inline-flex;align-items:center;opacity:0.85;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></span>
         <span>${esc(statusText)}</span>
       </footer>
       ${this.user?.role === 'admin' ? (() => {
@@ -629,17 +636,7 @@ export class RouteLLMApp {
     const memPct = host.mem_total_mib ? Math.round((host.mem_used_mib / host.mem_total_mib) * 100) : 0;
     const cpuPct = Math.min(100, Math.round(host.cpu_pct || 0));
 
-    const baseEndpoint = `${window.location.origin}/v1`;
     return `
-      <div class="card mb" style="padding:10px 14px;">
-        <div class="space-between">
-          <div class="row">
-            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;">routeLLM API Endpoint</span>
-            <code class="mono" style="font-size:12.5px;">${esc(baseEndpoint)}</code>
-          </div>
-          <button class="btn sm" id="copy-base-url" data-url="${esc(baseEndpoint)}">📋 Copy URL</button>
-        </div>
-      </div>
       <div class="grid-3">
         <div class="card">
           <div class="card-title"><span>DECODE (median 24h)</span><span class="pill">${st.total_requests || 0} req</span></div>
@@ -936,7 +933,7 @@ export class RouteLLMApp {
       }).join('')}</div>` : `<div class="card mt"><div class="card-title">GPU Telemetry</div><p class="muted" style="margin:0;">${esc(cur.gpu_error || 'No nvidia-smi GPU data detected. Run routeLLM telemetryagent on your GPU host and point telemetry.agent_url to it below.')}</p></div>`}
 
       <div class="grid-2 mt">
-        <div class="card">
+        <div class="card" data-card-key="electricity-cost">
           <div class="card-title"><span>Electricity Cost (${esc(this.sysRange)})</span><div class="row"><span class="pill ok">${esc(ps.currency || '$')}${(ps.total_cost || 0).toFixed(3)}</span><button class="btn sm" id="toggle-power-settings">⚙ Settings</button></div></div>
           <div class="row mb" style="gap:6px;flex-wrap:wrap;">
             ${['24h', '7d', '30d', '365d', 'all'].map((r) => `<button class="btn sm ${this.sysRange === r && !this.sysFrom ? 'primary' : ''}" data-sysrange="${r}">${r}</button>`).join('')}
@@ -1100,6 +1097,9 @@ export class RouteLLMApp {
 
   private renderRequestTable(items: any[], clickable = false): string {
     if (!items.length) return `<p class="muted">No requests recorded yet.</p>`;
+    for (const r of items) {
+      if (r && r.id) this.renderedReqById.set(String(r.id), r);
+    }
     const show = (c: string) => !clickable || !this.hiddenCols[c];
     return `<div class="table-wrap"><table>
       <thead><tr>
@@ -1115,10 +1115,10 @@ export class RouteLLMApp {
         ${show('draft') ? '<th class="num">Draft</th>' : ''}
         ${show('experts') ? '<th class="num">Experts</th>' : ''}
       </tr></thead>
-      <tbody>${items.map((r, idx) => {
+      <tbody>${items.map((r) => {
         const cls = r.status_code >= 500 ? 'err' : r.status_code >= 400 ? 'warn' : r.status_code >= 200 ? 'ok' : '';
         const cachePct = r.input_tokens && r.cached_tokens != null ? `${Math.round((r.cached_tokens / r.input_tokens) * 100)}%` : '—';
-        return `<tr ${clickable ? `data-req-idx="${idx}" style="cursor:pointer;"` : ''}>
+        return `<tr ${clickable ? `data-req-id="${esc(r.id)}" style="cursor:pointer;"` : ''}>
           <td>${esc(shortDate(r.started_at))}</td>
           <td>${esc(shortTime(r.started_at))}</td>
           <td>${esc(r.app_name || '—')}</td>
@@ -1528,6 +1528,7 @@ export class RouteLLMApp {
           <div class="field" style="grid-column:1 / -1;"><label>Description</label><input id="v-desc" value="${esc(v.description || '')}" title="Optional short note displayed underneath the virtual model name." /></div>
           <div class="row" style="grid-column:1 / -1;">
             <label title="Allow clients to route requests to this virtual model."><input id="v-enabled" type="checkbox" ${v.enabled !== false ? 'checked' : ''} /> Enabled</label>
+            <label title="When checked, this virtual model is hidden from GET /v1/models discovery but can still be called directly by entering its name manually."><input id="v-hidden-models" type="checkbox" ${v.hidden_from_models ? 'checked' : ''} /> Hide from /v1/models</label>
             <label title="When all candidates are busy, wait in the primary candidate's queue instead of returning 503."><input id="v-queue" type="checkbox" ${v.queue_on_primary !== false ? 'checked' : ''} /> Queue on Primary</label>
             <label title="Only consider candidate models with Vision capability enabled."><input id="v-vis" type="checkbox" ${v.require_vision ? 'checked' : ''} /> Require Vision</label>
             <label title="Only consider candidate models with Tools capability enabled."><input id="v-tools" type="checkbox" ${v.require_tools ? 'checked' : ''} /> Require Tools</label>
@@ -1548,7 +1549,7 @@ export class RouteLLMApp {
             if (v.auto_max_tokens > 0) limParts.push(`~${(v.auto_max_tokens || 0).toLocaleString()} tok`);
             const limText = limParts.length ? limParts.join(' · ') : 'unlimited';
             return `<tr>
-              <td><strong>${esc(v.name)}</strong>${v.description ? `<div class="muted" style="font-size:10.5px;white-space:normal;">${esc(v.description)}</div>` : ''}</td>
+              <td><strong>${esc(v.name)}</strong>${v.hidden_from_models ? ' <span class="pill" title="Hidden from GET /v1/models discovery">hidden</span>' : ''}${v.description ? `<div class="muted" style="font-size:10.5px;white-space:normal;">${esc(v.description)}</div>` : ''}</td>
               <td>${esc((v.candidates || []).join(' → '))}</td>
               <td>${esc(limText)}</td>
               <td>${v.queue_on_primary ? 'yes' : 'no'}</td>
@@ -1627,7 +1628,9 @@ export class RouteLLMApp {
           <div class="field"><label>Top K</label><input id="ba-topk" type="number" step="1" placeholder="keep" /></div>
           <div class="field"><label>Min P</label><input id="ba-minp" type="number" step="0.01" placeholder="keep" /></div>
           <div class="field"><label>Repetition Penalty</label><input id="ba-rep" type="number" step="0.05" placeholder="keep" /></div>
-          <div class="row" style="grid-column:span 2;align-items:flex-end;padding-bottom:8px;">
+          <div class="field"><label>Enabled</label><select id="ba-enabled"><option value="">— keep —</option><option value="true">Enable</option><option value="false">Disable</option></select></div>
+          <div class="field"><label>Hide from /v1/models</label><select id="ba-hidden-models"><option value="">— keep —</option><option value="true">Hide</option><option value="false">Show (discoverable)</option></select></div>
+          <div class="row" style="grid-column:span 3;align-items:flex-end;padding-bottom:8px;">
             <button class="btn primary sm" type="submit">Apply to ${this.selectedAliases.size} Selected</button>
             <button class="btn sm" type="button" id="ba-dup-btn">Duplicate</button>
             <button class="btn sm" type="button" id="ba-clear-btn">Cancel</button>
@@ -2346,7 +2349,7 @@ export class RouteLLMApp {
         blocks.push(`<div class="card"><div class="card-title"><span>Electricity Cost</span><span class="pill">${esc(ps.current_tier || '')}</span></div><div class="hero-value" style="color:var(--green)">${esc(ps.currency || '$')}${(ps.total_cost || 0).toFixed(2)}</div><div class="hero-sub">${(ps.total_kwh || 0).toFixed(4)} kWh · avg ${(ps.avg_power_w || 0).toFixed(1)} W</div></div>`);
       } else if (w === 'stats:summary') {
         const st = await getSt();
-        blocks.push(`<div class="card"><div class="card-title"><span>Tokens & Requests (${esc(this.statsRange)})</span></div><div class="hero-value">${fmtTok((st.input_tokens || 0) + (st.output_tokens || 0))}</div><div class="hero-sub">${st.total_requests || 0} requests · Net $${(st.net_savings || 0).toFixed(2)}</div></div>`);
+        blocks.push(`<div class="card" data-card-key="tokens-requests"><div class="card-title"><span>Tokens & Requests (${esc(this.statsRange)})</span></div><div class="hero-value">${fmtTok((st.input_tokens || 0) + (st.output_tokens || 0))}</div><div class="hero-sub">${st.total_requests || 0} requests · Net $${(st.net_savings || 0).toFixed(2)}</div></div>`);
       } else if (w === 'stats:tokens') {
         const st = await getSt();
         const ts = st.time_series || [];
@@ -2445,6 +2448,35 @@ export class RouteLLMApp {
     </div>`;
   }
 
+  private deriveCardKey(card: HTMLElement, seen: Map<string, number>): string {
+    const explicit = card.dataset.cardKey;
+    if (explicit) return explicit;
+    const subText = card.querySelector('.hero-sub')?.textContent || '';
+    const grpMatch = subText.match(/\bgroup=([A-Za-z0-9_.:-]+)/);
+    let base = '';
+    if (grpMatch) {
+      base = `group:${grpMatch[1]}`;
+    } else {
+      // Check selectors in strict priority order: .card-title (with pill/btn/row stripped) must come before body strong/span elements.
+      const heading =
+        card.querySelector('.card-title > span:not(.pill)') ||
+        card.querySelector('.card-title') ||
+        card.querySelector('.space-between > strong') ||
+        card.querySelector('.space-between > span:not(.pill)') ||
+        card.querySelector('strong');
+      let raw = '';
+      if (heading) {
+        const clone = heading.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll('.pill, .btn, .row').forEach((el) => el.remove());
+        raw = (clone.textContent || '').trim().toLowerCase();
+      }
+      base = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'card';
+    }
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    return n === 1 ? base : `${base}-${n}`;
+  }
+
   private applyCardLayout() {
     const container = this.root.querySelector('#main-container') as HTMLElement | null;
     if (!container) return;
@@ -2453,24 +2485,26 @@ export class RouteLLMApp {
     const cards = Array.from(container.querySelectorAll('.card')) as HTMLElement[];
     if (!cards.length) return;
 
-    // Assign stable original index AND capture each card's natural width inside a 6-column grid
-    // (grid-3 -> 2/6 = 1/3 width, grid-2 -> 3/6 = 1/2 width, standalone/span-3 -> 6/6 = full row)
-    // so entering Edit Layout preserves the exact layout visually (zero jumping/shrinking).
-    const defaultSpans = new Map<number, number>();
-    cards.forEach((card, idx) => {
-      card.dataset.cardIdx = String(idx);
+    // Assign stable semantic key (survives adding/removing GPUs, helpers, or UI cards)
+    // AND capture each card's natural width inside a 6-column grid.
+    const seen = new Map<string, number>();
+    const cardByKey = new Map<string, HTMLElement>();
+    const defaultSpans = new Map<string, number>();
+    cards.forEach((card) => {
+      const ck = this.deriveCardKey(card, seen);
+      card.dataset.cardKey = ck;
+      cardByKey.set(ck, card);
       const p = card.parentElement;
       let nat = 6;
       if (card.classList.contains('span-3')) nat = 6;
       else if (card.classList.contains('span-2')) nat = 4;
       else if (p?.classList.contains('grid-3')) nat = 2;
       else if (p?.classList.contains('grid-2')) nat = 3;
-      defaultSpans.set(idx, nat);
+      defaultSpans.set(ck, nat);
     });
 
     const normalizeSpan = (raw: number | undefined, fallback: number): number => {
       if (raw == null) return fallback;
-      // Map legacy 1/2/3 span values to 6-column equivalents if loaded from older saved layouts
       if (raw === 1) return 2;
       if (raw === 2 || raw === 3 || raw === 4 || raw === 6) return raw;
       return fallback;
@@ -2484,7 +2518,7 @@ export class RouteLLMApp {
       grid.id = 'unified-layout-grid';
       const layoutBar = container.querySelector('.layout-bar');
       const orderedCards = hasCustomOrder
-        ? cfg.order.map((origIdx) => cards[origIdx]).filter((c): c is HTMLElement => Boolean(c))
+        ? cfg.order.map((ck) => cardByKey.get(ck)).filter((c): c is HTMLElement => Boolean(c))
         : [];
       for (const c of cards) {
         if (!orderedCards.includes(c)) orderedCards.push(c);
@@ -2493,8 +2527,8 @@ export class RouteLLMApp {
       for (const c of orderedCards) {
         if (c.parentElement && c.parentElement !== container) oldWrappers.add(c.parentElement);
         c.classList.remove('span-1', 'span-2', 'span-3', 'col-span-2', 'col-span-3', 'col-span-4', 'col-span-6');
-        const idx = Number(c.dataset.cardIdx);
-        const effSpan = normalizeSpan(cfg.spans[idx], defaultSpans.get(idx) || 6);
+        const ck = c.dataset.cardKey || '';
+        const effSpan = normalizeSpan(cfg.spans[ck], defaultSpans.get(ck) || 6);
         c.classList.add(`col-span-${effSpan}`);
         grid.appendChild(c);
       }
@@ -2507,9 +2541,9 @@ export class RouteLLMApp {
 
     const activeCards = Array.from(container.querySelectorAll('.card')) as HTMLElement[];
     activeCards.forEach((card) => {
-      const idx = Number(card.dataset.cardIdx);
-      const effSpan = normalizeSpan(cfg.spans[idx], defaultSpans.get(idx) || 6);
-      const isHidden = cfg.hidden.includes(idx) || cfg.min.includes(idx);
+      const ck = card.dataset.cardKey || '';
+      const effSpan = normalizeSpan(cfg.spans[ck], defaultSpans.get(ck) || 6);
+      const isHidden = (cfg.hidden || []).includes(ck) || (cfg.min || []).includes(ck);
       if (isHidden && !this.layoutEdit) {
         card.style.display = 'none';
       } else {
@@ -2522,33 +2556,33 @@ export class RouteLLMApp {
         bar.className = 'card-handle-bar';
         bar.innerHTML = `<span class="drag-grip" title="Drag to reorder anywhere">⋮⋮ Drag</span>
           <div class="row" style="gap:3px;">
-            <button class="btn sm ${effSpan === 2 ? 'primary' : ''}" type="button" data-cspan="${idx}:2" title="1/3 row">1/3</button>
-            <button class="btn sm ${effSpan === 3 ? 'primary' : ''}" type="button" data-cspan="${idx}:3" title="1/2 row">1/2</button>
-            <button class="btn sm ${effSpan === 4 ? 'primary' : ''}" type="button" data-cspan="${idx}:4" title="2/3 row">2/3</button>
-            <button class="btn sm ${effSpan === 6 ? 'primary' : ''}" type="button" data-cspan="${idx}:6" title="Full row">Full</button>
-            <button class="btn sm ${isHidden ? 'primary' : ''}" type="button" data-chide="${idx}">${isHidden ? 'Restore' : 'Hide'}</button>
+            <button class="btn sm ${effSpan === 2 ? 'primary' : ''}" type="button" data-cspan="${esc(ck)}|2" title="1/3 row">1/3</button>
+            <button class="btn sm ${effSpan === 3 ? 'primary' : ''}" type="button" data-cspan="${esc(ck)}|3" title="1/2 row">1/2</button>
+            <button class="btn sm ${effSpan === 4 ? 'primary' : ''}" type="button" data-cspan="${esc(ck)}|4" title="2/3 row">2/3</button>
+            <button class="btn sm ${effSpan === 6 ? 'primary' : ''}" type="button" data-cspan="${esc(ck)}|6" title="Full row">Full</button>
+            <button class="btn sm ${isHidden ? 'primary' : ''}" type="button" data-chide="${esc(ck)}">${isHidden ? 'Restore' : 'Hide'}</button>
           </div>`;
         card.prepend(bar);
         card.addEventListener('dragstart', (e) => {
-          this.dragIdx = idx;
+          this.dragKey = ck;
           card.classList.add('dragging');
-          e.dataTransfer?.setData('text/plain', String(idx));
+          e.dataTransfer?.setData('text/plain', ck);
           if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
         });
-        card.addEventListener('dragend', () => { card.classList.remove('dragging'); this.dragIdx = null; });
+        card.addEventListener('dragend', () => { card.classList.remove('dragging'); this.dragKey = null; });
         card.addEventListener('dragover', (e) => { e.preventDefault(); card.classList.add('drag-over'); });
         card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
         card.addEventListener('drop', (e) => {
           e.preventDefault();
           card.classList.remove('drag-over');
-          if (this.dragIdx == null || this.dragIdx === idx) return;
+          if (!this.dragKey || this.dragKey === ck) return;
           const grid = card.parentElement!;
-          const src = grid.querySelector(`.card[data-card-idx="${this.dragIdx}"]`);
+          const src = Array.from(grid.querySelectorAll('.card')).find((el) => (el as HTMLElement).dataset.cardKey === this.dragKey);
           if (!src) return;
           const children = Array.from(grid.children);
           if (children.indexOf(src) < children.indexOf(card)) card.after(src);
           else card.before(src);
-          const newOrder = Array.from(grid.querySelectorAll('.card')).map((el) => Number((el as HTMLElement).dataset.cardIdx));
+          const newOrder = Array.from(grid.querySelectorAll('.card')).map((el) => (el as HTMLElement).dataset.cardKey || '').filter(Boolean);
           const c = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
           c.order = newOrder;
           this.cardLayouts[key] = c;
@@ -2557,18 +2591,21 @@ export class RouteLLMApp {
     });
     if (this.layoutEdit) {
       container.querySelectorAll('button[data-cspan]').forEach((b) => b.addEventListener('click', () => {
-        const [is, ss] = ((b as HTMLElement).dataset.cspan || '').split(':');
+        const raw = (b as HTMLElement).dataset.cspan || '';
+        const sep = raw.lastIndexOf('|');
+        const ck = sep >= 0 ? raw.slice(0, sep) : raw;
+        const ss = Number(sep >= 0 ? raw.slice(sep + 1) : 6);
         const c = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
-        c.spans[Number(is)] = Number(ss);
+        c.spans[ck] = ss;
         this.cardLayouts[key] = c;
         void this.render();
       }));
       container.querySelectorAll('button[data-chide]').forEach((b) => b.addEventListener('click', () => {
-        const i = Number((b as HTMLElement).dataset.chide);
+        const ck = (b as HTMLElement).dataset.chide || '';
         const c = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
-        const wasHidden = c.hidden.includes(i) || c.min.includes(i);
-        c.hidden = wasHidden ? c.hidden.filter((x) => x !== i) : [...c.hidden, i];
-        c.min = c.min.filter((x) => x !== i);
+        const wasHidden = (c.hidden || []).includes(ck) || (c.min || []).includes(ck);
+        c.hidden = wasHidden ? (c.hidden || []).filter((x) => x !== ck) : [...(c.hidden || []), ck];
+        c.min = (c.min || []).filter((x) => x !== ck);
         this.cardLayouts[key] = c;
         void this.render();
       }));
@@ -2716,13 +2753,10 @@ export class RouteLLMApp {
       this.notify(`System & Overview refresh rate set to ${val}s.`);
       void this.render();
     });
-    this.root.querySelectorAll('tr[data-req-idx]').forEach((tr) => {
-      tr.addEventListener('click', async () => {
-        const idx = Number((tr as HTMLElement).dataset.reqIdx);
-        const q = new URLSearchParams({ limit: '100' });
-        if (this.reqSearch) q.set('q', this.reqSearch);
-        const res = await api(`/api/v1/requests?${q.toString()}`);
-        this.selectedReq = (res.items || [])[idx] || null;
+    this.root.querySelectorAll('tr[data-req-id]').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        const id = (tr as HTMLElement).dataset.reqId || '';
+        this.selectedReq = this.renderedReqById.get(id) || null;
         void this.render();
       });
     });
@@ -2812,10 +2846,10 @@ export class RouteLLMApp {
       if (grid) {
         const key = this.tab as string;
         const c = this.cardLayouts[key] || { order: [], spans: {}, hidden: [], min: [] };
-        c.order = Array.from(grid.querySelectorAll(':scope > .card')).map((el) => Number((el as HTMLElement).dataset.cardIdx));
+        c.order = Array.from(grid.querySelectorAll(':scope > .card')).map((el) => (el as HTMLElement).dataset.cardKey || '').filter(Boolean);
         this.cardLayouts[key] = c;
       }
-      localStorage.setItem('routellm_card_layouts', JSON.stringify(this.cardLayouts));
+      localStorage.setItem('routellm_card_layouts_v4', JSON.stringify(this.cardLayouts));
       localStorage.setItem('routellm_tab_order', JSON.stringify(this.tabOrder));
       localStorage.setItem('routellm_custom_sections', JSON.stringify(this.customSections));
       this.layoutEdit = false;
@@ -2825,7 +2859,7 @@ export class RouteLLMApp {
     this.root.querySelector('#layout-reset-btn')?.addEventListener('click', () => {
       const key = this.tab as string;
       delete this.cardLayouts[key];
-      localStorage.setItem('routellm_card_layouts', JSON.stringify(this.cardLayouts));
+      localStorage.setItem('routellm_card_layouts_v4', JSON.stringify(this.cardLayouts));
       this.layoutEdit = false;
       this.notify(`Reset layout for "${key}" section only.`);
       void this.render();
@@ -4053,6 +4087,7 @@ export class RouteLLMApp {
         auto_max_tokens: Number((this.root.querySelector('#v-tokens') as HTMLInputElement | null)?.value) || 0,
         description: (this.root.querySelector('#v-desc') as HTMLInputElement).value.trim(),
         enabled: (this.root.querySelector('#v-enabled') as HTMLInputElement).checked,
+        hidden_from_models: (this.root.querySelector('#v-hidden-models') as HTMLInputElement).checked,
         queue_on_primary: (this.root.querySelector('#v-queue') as HTMLInputElement).checked,
         require_vision: (this.root.querySelector('#v-vis') as HTMLInputElement).checked,
         require_tools: (this.root.querySelector('#v-tools') as HTMLInputElement).checked,
@@ -4274,6 +4309,8 @@ export class RouteLLMApp {
       const topKRaw = (this.root.querySelector('#ba-topk') as HTMLInputElement).value.trim();
       const minPRaw = (this.root.querySelector('#ba-minp') as HTMLInputElement).value.trim();
       const repRaw = (this.root.querySelector('#ba-rep') as HTMLInputElement).value.trim();
+      const enabledSel = (this.root.querySelector('#ba-enabled') as HTMLSelectElement).value;
+      const hiddenSel = (this.root.querySelector('#ba-hidden-models') as HTMLSelectElement).value;
       const changed: string[] = [];
       if (modelID) changed.push(`model=${modelID}`);
       if (maxOutRaw !== '') changed.push(`max_out=${maxOutRaw}`);
@@ -4285,6 +4322,8 @@ export class RouteLLMApp {
       if (topKRaw !== '') changed.push(`top_k=${topKRaw}`);
       if (minPRaw !== '') changed.push(`min_p=${minPRaw}`);
       if (repRaw !== '') changed.push(`rep_penalty=${repRaw}`);
+      if (enabledSel !== '') changed.push(`enabled=${enabledSel}`);
+      if (hiddenSel !== '') changed.push(`hidden_from_models=${hiddenSel}`);
       if (!changed.length) { this.notify('Fill at least one field to batch update.', true); void this.render(); return; }
       if (!confirm(`Update ${count} selected alias(es) with: ${changed.join(', ')}?`)) return;
       const snap = structuredClone(this.cachedSnap);
@@ -4292,6 +4331,8 @@ export class RouteLLMApp {
         if (!this.selectedAliases.has(a.id)) continue;
         if (modelID) a.model_id = modelID;
         if (maxOutRaw !== '') a.max_output_tokens = Number(maxOutRaw) || 0;
+        if (enabledSel !== '') a.enabled = enabledSel === 'true';
+        if (hiddenSel !== '') a.hidden_from_models = hiddenSel === 'true';
         a.defaults = a.defaults || {};
         if (tempRaw !== '') a.defaults.temperature = Number(tempRaw);
         if (topPRaw !== '') a.defaults.top_p = Number(topPRaw);

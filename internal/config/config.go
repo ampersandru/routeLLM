@@ -325,6 +325,7 @@ type VirtualModel struct {
 	RequireVision    bool           `json:"require_vision" yaml:"require_vision"`
 	RequireTools     bool           `json:"require_tools" yaml:"require_tools"`
 	RequireReasoning bool           `json:"require_reasoning" yaml:"require_reasoning"`
+	HiddenFromModels bool           `json:"hidden_from_models,omitempty" yaml:"hidden_from_models,omitempty"`
 	Enabled          bool           `json:"enabled" yaml:"enabled"`
 }
 
@@ -585,7 +586,7 @@ func (s *Snapshot) FindVirtualByName(name string) (VirtualModel, bool) {
 func (s *Snapshot) PublicModelNames() []string {
 	var out []string
 	for _, v := range s.Virtuals {
-		if v.Enabled {
+		if v.Enabled && !v.HiddenFromModels {
 			out = append(out, v.Name)
 		}
 	}

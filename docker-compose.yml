@@ -23,7 +23,7 @@ services:
       # (auto-generated in /data/.secret_key if omitted).
       ROUTELLM_SECRET_KEY: "${ROUTELLM_SECRET_KEY:-}"
       # Telemetry mode: disabled | local | http | mock
-      ROUTELLM_TELEMETRY_MODE: "disabled"
+      ROUTELLM_TELEMETRY_MODE: "local"
     volumes:
       - ./data:/data
     read_only: true
