@@ -14,23 +14,8 @@ services:
       - "18030:8080"
     environment:
       TZ: "UTC"
-      ROUTELLM_DATA_DIR: "/data"
-      ROUTELLM_LISTEN_ADDR: "0.0.0.0:8080"
-      # Optional: upstream endpoint API keys referenced via env:VAR_NAME in config.
-      STRATA_API_KEY: "${STRATA_API_KEY:-}"
-      BASALT_API_KEY: "${BASALT_API_KEY:-}"
-      # Optional: installation secret for HMAC-digesting app API keys
-      # (auto-generated in /data/.secret_key if omitted).
-      ROUTELLM_SECRET_KEY: "${ROUTELLM_SECRET_KEY:-}"
       # Telemetry mode: disabled | local | http | mock
-      ROUTELLM_TELEMETRY_MODE: "local"
+      ROUTELLM_TELEMETRY_MODE: "disabled"
     volumes:
       - ./data:/data
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
     restart: unless-stopped

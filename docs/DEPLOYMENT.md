@@ -80,8 +80,8 @@ Use the example [docker-compose.yml](../docker-compose.yml) from this repository
 docker compose up -d
 ```
 
-1. Set any optional upstream API keys (e.g. `STRATA_API_KEY`, `BASALT_API_KEY`) in a `.env` file or your orchestrator's secrets panel.
-2. Open `http://<server-ip>:18030`, complete first-run admin setup, and create apps/keys.
+1. Open `http://<server-ip>:18030`, complete first-run admin setup, configure upstream endpoints/API keys in the dashboard UI, and create apps/keys.
+2. (Optional) If you prefer `env:VAR_NAME` secret references instead of storing upstream API keys encrypted in the database, pass those variables via a `.env` file or your orchestrator's secrets panel.
 
 ### Smoke test
 
