@@ -65,8 +65,8 @@ func (d *Dispatcher) SendEvent(cfg config.NotificationsConfig, eventType, dedupK
 			errs = append(errs, ch.Name+": "+err.Error())
 		}
 	}
-	// Backwards-compatible legacy single-channel fields
-	if cfg.Enabled || force {
+	// Backwards-compatible legacy single-channel fields (opt-in events like price_change only go to configured channels).
+	if (cfg.Enabled || force) && eventType != "price_change" {
 		if cfg.DiscordWebhookURL != "" {
 			if err := d.sendDiscord(cfg.DiscordWebhookURL, title, body); err != nil {
 				errs = append(errs, "discord: "+err.Error())
@@ -106,6 +106,8 @@ func channelMatchesEvent(ch config.NotificationChannel, eventType string, gpuTem
 		return ch.OnEndpointDown
 	case "endpoint_up":
 		return ch.OnEndpointUp
+	case "price_change":
+		return ch.OnPriceChange
 	case "gpu_temp":
 		return ch.OnGPUTempC > 0 && gpuTempC >= ch.OnGPUTempC
 	default:

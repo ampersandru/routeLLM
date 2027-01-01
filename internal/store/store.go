@@ -390,6 +390,8 @@ func (s *Store) migrate() error {
 			cached_tokens INTEGER NOT NULL DEFAULT 0,
 			output_tokens INTEGER NOT NULL DEFAULT 0,
 			api_savings_usd REAL NOT NULL DEFAULT 0,
+			api_savings_in_usd REAL NOT NULL DEFAULT 0,
+			api_savings_out_usd REAL NOT NULL DEFAULT 0,
 			PRIMARY KEY (hour_utc, app_name, endpoint_id, virtual_model, resolved_alias, upstream_model)
 		)`,
 		`CREATE TABLE IF NOT EXISTS request_contents (
@@ -408,6 +410,8 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE api_credentials ADD COLUMN key_enc TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE apps ADD COLUMN tpm_limit INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE apps ADD COLUMN daily_token_limit INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE stats_hourly ADD COLUMN api_savings_in_usd REAL NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE stats_hourly ADD COLUMN api_savings_out_usd REAL NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)`, time.Now().UTC().Format(time.RFC3339))
 	return nil
 }

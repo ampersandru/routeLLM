@@ -24,10 +24,12 @@ type statsHourlyVal struct {
 	errCnt       int64
 	canceled     int64
 	interrupted  int64
-	inTok        int64
-	cachedTok    int64
-	outTok       int64
-	apiSavingUSD float64
+	inTok           int64
+	cachedTok       int64
+	outTok          int64
+	apiSavingUSD    float64
+	apiSavingInUSD  float64
+	apiSavingOutUSD float64
 }
 
 // ModelSavingSummary holds frozen historical savings for one upstream model.
@@ -38,6 +40,8 @@ type ModelSavingSummary struct {
 	OutputTokens    int64   `json:"output_tokens"`
 	PriceInPerMTok  float64 `json:"price_in_per_mtok"`
 	PriceOutPerMTok float64 `json:"price_out_per_mtok"`
+	SavingsInUSD    float64 `json:"savings_in_usd"`
+	SavingsOutUSD   float64 `json:"savings_out_usd"`
 	SavingsUSD      float64 `json:"savings_usd"`
 }
 
@@ -77,15 +81,17 @@ func (s *Store) AddStatsHourlyDelta(startedAt, statusClass, state, appName, endp
 	default:
 		succ = 1
 	}
-	saving := (float64(inTok)/1_000_000)*priceInPerMTok + (float64(outTok)/1_000_000)*priceOutPerMTok
+	savingIn := (float64(inTok) / 1_000_000) * priceInPerMTok
+	savingOut := (float64(outTok) / 1_000_000) * priceOutPerMTok
+	saving := savingIn + savingOut
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`INSERT INTO stats_hourly(
 		hour_utc, app_name, endpoint_id, virtual_model, resolved_alias, upstream_model,
 		requests, success_count, error_count, canceled_count, interrupted_count,
-		input_tokens, cached_tokens, output_tokens, api_savings_usd
-	) VALUES (?,?,?,?,?,?, 1,?,?,?,?, ?,?,?,?)
+		input_tokens, cached_tokens, output_tokens, api_savings_usd, api_savings_in_usd, api_savings_out_usd
+	) VALUES (?,?,?,?,?,?, 1,?,?,?,?, ?,?,?,?,?,?)
 	ON CONFLICT(hour_utc, app_name, endpoint_id, virtual_model, resolved_alias, upstream_model) DO UPDATE SET
 		requests = requests + 1,
 		success_count = success_count + excluded.success_count,
@@ -95,9 +101,11 @@ func (s *Store) AddStatsHourlyDelta(startedAt, statusClass, state, appName, endp
 		input_tokens = input_tokens + excluded.input_tokens,
 		cached_tokens = cached_tokens + excluded.cached_tokens,
 		output_tokens = output_tokens + excluded.output_tokens,
-		api_savings_usd = api_savings_usd + excluded.api_savings_usd`,
+		api_savings_usd = api_savings_usd + excluded.api_savings_usd,
+		api_savings_in_usd = api_savings_in_usd + excluded.api_savings_in_usd,
+		api_savings_out_usd = api_savings_out_usd + excluded.api_savings_out_usd`,
 		hourUTC, appName, endpointID, virtualModel, resolvedAlias, upstreamModel,
-		succ, errC, canc, intr, inTok, cachedTok, outTok, saving)
+		succ, errC, canc, intr, inTok, cachedTok, outTok, saving, savingIn, savingOut)
 	return err
 }
 
@@ -161,7 +169,11 @@ func (s *Store) BackfillStatsHourlyIfEmpty(snap *config.Snapshot) error {
 			v.outTok += outTok.Int64
 		}
 		pp := prices[model]
-		v.apiSavingUSD += (float64(inTok.Int64)/1_000_000)*pp[0] + (float64(outTok.Int64)/1_000_000)*pp[1]
+		sin := (float64(inTok.Int64) / 1_000_000) * pp[0]
+		sout := (float64(outTok.Int64) / 1_000_000) * pp[1]
+		v.apiSavingInUSD += sin
+		v.apiSavingOutUSD += sout
+		v.apiSavingUSD += sin + sout
 	}
 	_ = rows.Close() // MUST close cursor before write tx!
 	if len(buckets) == 0 {
@@ -178,8 +190,8 @@ func (s *Store) BackfillStatsHourlyIfEmpty(snap *config.Snapshot) error {
 	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO stats_hourly(
 		hour_utc, app_name, endpoint_id, virtual_model, resolved_alias, upstream_model,
 		requests, success_count, error_count, canceled_count, interrupted_count,
-		input_tokens, cached_tokens, output_tokens, api_savings_usd
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		input_tokens, cached_tokens, output_tokens, api_savings_usd, api_savings_in_usd, api_savings_out_usd
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -188,7 +200,7 @@ func (s *Store) BackfillStatsHourlyIfEmpty(snap *config.Snapshot) error {
 		if _, err := stmt.Exec(
 			k.hourUTC, k.appName, k.endpointID, k.virtualModel, k.resolvedAlias, k.upstreamModel,
 			v.requests, v.success, v.errCnt, v.canceled, v.interrupted,
-			v.inTok, v.cachedTok, v.outTok, v.apiSavingUSD,
+			v.inTok, v.cachedTok, v.outTok, v.apiSavingUSD, v.apiSavingInUSD, v.apiSavingOutUSD,
 		); err != nil {
 			return err
 		}
@@ -225,7 +237,7 @@ func (s *Store) ComputeStatsFromHourly(f RequestFilter, snap *config.Snapshot) (
 	}
 	q := `SELECT hour_utc, app_name, endpoint_id, virtual_model, resolved_alias, upstream_model,
 		requests, success_count, error_count, canceled_count, interrupted_count,
-		input_tokens, cached_tokens, output_tokens, api_savings_usd
+		input_tokens, cached_tokens, output_tokens, api_savings_usd, api_savings_in_usd, api_savings_out_usd
 		FROM stats_hourly`
 	if len(clauses) > 0 {
 		q += " WHERE " + joinAnd(clauses)
@@ -245,6 +257,7 @@ func (s *Store) ComputeStatsFromHourly(f RequestFilter, snap *config.Snapshot) (
 	byModel := map[string]*GroupBreakdown{}
 	tsMap := map[string]*TimeBucket{}
 	savMap := map[string]*ModelSavingSummary{}
+	pricedToks := map[string]*[2]int64{}
 	prices := buildModelPriceMap(snap)
 
 	addGrp := func(m map[string]*GroupBreakdown, k string, reqs, errs, inT, outT, caT int64) {
@@ -267,8 +280,8 @@ func (s *Store) ComputeStatsFromHourly(f RequestFilter, snap *config.Snapshot) (
 	for rows.Next() {
 		var hUTC, appName, ep, vModel, rAlias, model string
 		var reqs, succ, errC, canc, intr, inT, caT, outT int64
-		var savUSD float64
-		if err := rows.Scan(&hUTC, &appName, &ep, &vModel, &rAlias, &model, &reqs, &succ, &errC, &canc, &intr, &inT, &caT, &outT, &savUSD); err != nil {
+		var savUSD, savInUSD, savOutUSD float64
+		if err := rows.Scan(&hUTC, &appName, &ep, &vModel, &rAlias, &model, &reqs, &succ, &errC, &canc, &intr, &inT, &caT, &outT, &savUSD, &savInUSD, &savOutUSD); err != nil {
 			return st, nil, rowCnt, err
 		}
 		rowCnt++
@@ -304,14 +317,24 @@ func (s *Store) ComputeStatsFromHourly(f RequestFilter, snap *config.Snapshot) (
 		if model != "" {
 			ms, ok := savMap[model]
 			if !ok {
-				pp := prices[model]
-				ms = &ModelSavingSummary{Key: model, PriceInPerMTok: pp[0], PriceOutPerMTok: pp[1]}
+				ms = &ModelSavingSummary{Key: model}
 				savMap[model] = ms
 			}
 			ms.Requests += reqs
 			ms.InputTokens += inT
 			ms.OutputTokens += outT
+			ms.SavingsInUSD += savInUSD
+			ms.SavingsOutUSD += savOutUSD
 			ms.SavingsUSD += savUSD
+			if savInUSD > 0 || savOutUSD > 0 {
+				pt := pricedToks[model]
+				if pt == nil {
+					pt = &[2]int64{}
+					pricedToks[model] = pt
+				}
+				pt[0] += inT
+				pt[1] += outT
+			}
 		}
 	}
 	st.ByApp = sortedBreakdowns(byApp)
@@ -331,6 +354,21 @@ func (s *Store) ComputeStatsFromHourly(f RequestFilter, snap *config.Snapshot) (
 	}
 	savList := make([]ModelSavingSummary, 0, len(savMap))
 	for _, v := range savMap {
+		// Compute historical weighted-average $/1M rates using only rows that have split in/out costs
+		// so pre-1.16.0 unsplit rows never dilute the displayed average.
+		pt := pricedToks[v.Key]
+		if pt != nil && pt[0] > 0 && v.SavingsInUSD > 0 {
+			v.PriceInPerMTok = (v.SavingsInUSD / float64(pt[0])) * 1_000_000
+		}
+		if pt != nil && pt[1] > 0 && v.SavingsOutUSD > 0 {
+			v.PriceOutPerMTok = (v.SavingsOutUSD / float64(pt[1])) * 1_000_000
+		}
+		// Fallback for legacy pre-split rows with no split cost data in the window yet.
+		if (pt == nil || (pt[0] == 0 && pt[1] == 0)) && v.SavingsUSD > 0 {
+			pp := prices[v.Key]
+			v.PriceInPerMTok = pp[0]
+			v.PriceOutPerMTok = pp[1]
+		}
 		savList = append(savList, *v)
 	}
 	sort.Slice(savList, func(i, j int) bool { return savList[i].SavingsUSD > savList[j].SavingsUSD })

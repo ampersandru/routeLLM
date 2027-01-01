@@ -69,7 +69,7 @@ export class RouteLLMApp {
   private showColPicker = false;
   private showPowerSettings = false;
   private layoutEdit = false;
-  private appVersion = '1.15.7';
+  private appVersion = '1.16.3';
   private customSections: Array<{ id: string; name: string; widgets: string[] }> = JSON.parse(localStorage.getItem('routellm_custom_sections') || '[]');
   private tabOrder: string[] = JSON.parse(localStorage.getItem('routellm_tab_order') || '[]');
   private cardLayouts: Record<string, { order: string[]; spans: Record<string, number>; hidden: string[]; min: string[] }> = (() => {
@@ -1193,7 +1193,7 @@ export class RouteLLMApp {
           </div>
           ${[...(st.savings_by_endpoint || [])].sort((a: any, b: any) => (b.savings_usd || 0) - (a.savings_usd || 0)).map((ep: any) => `
           <div class="space-between" style="font-size:11px;margin-top:2px;padding-left:10px;gap:8px;">
-            <span class="muted">↳ ${esc(ep.key)} (${fmtTok((ep.input_tokens || 0) + (ep.output_tokens || 0))} tok · ${esc(cur)}${Number(ep.price_in_per_mtok || 0).toFixed(2)}/${esc(cur)}${Number(ep.price_out_per_mtok || 0).toFixed(2)}/1M)</span><span class="mono">${esc(cur)}${Number(ep.savings_usd || 0).toFixed(3)}</span>
+            <span class="muted">↳ ${esc(ep.key)} (${fmtTok((ep.input_tokens || 0) + (ep.output_tokens || 0))} tok · avg ${esc(cur)}${Number(ep.price_in_per_mtok || 0).toFixed(2)}/${esc(cur)}${Number(ep.price_out_per_mtok || 0).toFixed(2)}/1M)</span><span class="mono">${esc(cur)}${Number(ep.savings_usd || 0).toFixed(3)}</span>
           </div>`).join('')}
           <div class="space-between" style="font-size:13px;margin-top:6px;">
             <span class="muted">Electricity (${kwh.toFixed(3)} kWh)</span><strong class="mono" style="color:var(--yellow)">${esc(cur)}${elec.toFixed(2)}</strong>
@@ -1465,16 +1465,36 @@ export class RouteLLMApp {
         ${isAdmin ? `<button class="btn primary sm" id="new-mod-btn">+ Add Model</button>` : ''}
       </div>
       ${(() => {
-        const buildModForm = (m: any) => `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Endpoint Model:</strong> Maps a real upstream model served by an endpoint along with its context window, capabilities, and optional pricing. <em>Example:</em> Register <code>qwen3.8-flash-next</code> on endpoint <code>strata</code> with 262k context, vision + tools enabled, and $/1M rates for API savings.</div><form id="mod-form" class="grid-3">
+        const buildModForm = (m: any) => {
+          const trackCosts = m.track_costs ?? (Number(m.price_in_per_mtok || 0) > 0 || Number(m.price_out_per_mtok || 0) > 0 || Boolean(m.openrouter_model));
+          const orNote = m.openrouter_last_error
+            ? `<div style="font-size:10.5px;color:var(--red);margin-top:2px;">${esc(m.openrouter_last_error)}</div>`
+            : (m.openrouter_last_synced_at ? `<div class="muted" style="font-size:10.5px;margin-top:2px;">Last synced: ${esc(shortDate(m.openrouter_last_synced_at))} ${esc(shortTime(m.openrouter_last_synced_at))}</div>` : '');
+          return `<div class="muted mb" style="font-size:11.5px;padding:7px 10px;border-left:3px solid var(--accent);background:var(--bg);border-radius:4px;"><strong>Endpoint Model:</strong> Maps a real upstream model served by an endpoint along with its context window, capabilities, and optional pricing. <em>Example:</em> Register <code>qwen3.8-flash-next</code> on endpoint <code>strata</code> with 262k context, vision + tools enabled, and $/1M rates for API savings.</div><form id="mod-form" class="grid-3">
           <div class="field"><label>ID</label><input id="mod-id" required value="${esc(m.id || '')}" title="Unique model ID referenced by Aliases (e.g. strata, basalt, embed)." /></div>
           <div class="field"><label>Endpoint</label><select id="mod-ep" title="Backend endpoint serving this upstream model.">${eps.map((e) => `<option value="${esc(e.id)}" ${m.endpoint_id === e.id ? 'selected' : ''}>${esc(e.id)}</option>`).join('')}</select></div>
           <div class="field"><label>Upstream Model ID (select or type)</label><input id="mod-up" list="mod-up-list" required value="${esc(m.upstream_model || '')}" placeholder="Detect or type model ID" title="Exact model name expected by the upstream backend API." /><datalist id="mod-up-list">${this.detectedModels.map((dm) => `<option value="${esc(dm.id)}"></option>`).join('')}</datalist></div>
           <div class="field"><label>Display Name</label><input id="mod-disp" value="${esc(m.display_name || '')}" title="Human-friendly label shown in dropdowns and tables." /></div>
           <div class="field"><label>Context Window</label><input id="mod-ctx" type="number" required value="${m.context_window ?? 262144}" title="Maximum total context length (input + output tokens) supported by this model." /></div>
           <div class="field"><label>Max Output Tokens</label><input id="mod-out" type="number" required value="${m.max_output_tokens ?? 32768}" title="Maximum output tokens the model can generate in a single response." /></div>
-          <div class="field"><label>Price In ($/1M tokens)</label><input id="mod-pin" type="number" step="0.01" value="${m.price_in_per_mtok ?? 0}" title="Comparable cloud API input cost per 1M tokens (used for Statistics savings and cost rules)." /></div>
-          <div class="field"><label>Price Out ($/1M tokens)</label><input id="mod-pout" type="number" step="0.01" value="${m.price_out_per_mtok ?? 0}" title="Comparable cloud API output cost per 1M tokens (used for Statistics savings and cost rules)." /></div>
+          <div class="field" style="justify-content:center;"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="Enable cost tracking for API savings and spend rules using OpenRouter auto-sync or manual $/1M rates."><input id="mod-track-costs" type="checkbox" ${trackCosts ? 'checked' : ''} /> Track Costs</label></div>
           <div class="field" style="justify-content:center;"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="Enable monthly billing cycle tracking (typically for paid cloud models)."><input id="mod-bc-en" type="checkbox" ${m.billing_cycle_enabled ? 'checked' : ''} /> Enable Billing Cycle (cloud models)</label></div>
+          <div></div>
+          <div class="field mod-cost-field" style="grid-column:span 2;${trackCosts ? '' : 'display:none;'}"><label>OpenRouter Model or URL (optional)</label><div class="row" style="gap:6px;"><input id="mod-or-model" style="flex:1;" value="${esc(m.openrouter_model || '')}" placeholder="qwen/qwen4-35b-a3b or https://openrouter.ai/qwen/qwen4-35b-a3b" title="Enter an OpenRouter model ID or URL to automatically pull input/output pricing. Leave blank to set costs manually." /><button class="btn sm" type="button" id="mod-or-fetch-btn" title="Fetch current $/1M input and output prices from OpenRouter now.">Fetch</button></div>${orNote}</div>
+          <div class="field mod-cost-field" style="${trackCosts ? '' : 'display:none;'}"><label>OpenRouter Refresh (hours)</label><input id="mod-or-hours" type="number" min="1" max="720" value="${m.openrouter_refresh_hours || 24}" title="How often routeLLM pulls updated pricing from OpenRouter (default: 24 hours)." /></div>
+          <div class="field mod-cost-field" style="${trackCosts ? '' : 'display:none;'}"><label>Price In ($/1M tokens)</label><input id="mod-pin" type="number" step="0.0001" min="0" value="${m.price_in_per_mtok ?? 0}" title="Comparable cloud API input cost per 1M tokens (auto-filled from OpenRouter or entered manually)." /></div>
+          <div class="field mod-cost-field" style="${trackCosts ? '' : 'display:none;'}"><label>Price Out ($/1M tokens)</label><input id="mod-pout" type="number" step="0.0001" min="0" value="${m.price_out_per_mtok ?? 0}" title="Comparable cloud API output cost per 1M tokens (auto-filled from OpenRouter or entered manually)." /></div>
+          <div class="field mod-cost-field" style="${trackCosts ? '' : 'display:none;'}">
+            <label>Price Change History</label>
+            <div style="max-height:110px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;padding:6px 8px;background:var(--bg);font-size:11px;">
+              ${Array.isArray(m.price_history) && m.price_history.length
+                ? [...m.price_history].reverse().map((ev: any) => `<div class="space-between" style="gap:8px;padding:2px 0;border-bottom:1px solid var(--border);">
+                    <span class="muted mono">${esc(shortDate(ev.date))} ${esc(shortTime(ev.date))}</span>
+                    <span class="mono">$${Number(ev.price_in_per_mtok || 0).toFixed(4)} / $${Number(ev.price_out_per_mtok || 0).toFixed(4)}${ev.source === 'openrouter' ? ' <span class="pill" style="font-size:9px;padding:0 4px;">OR</span>' : ''}</span>
+                  </div>`).join('')
+                : `<span class="muted">No price changes recorded yet.</span>`}
+            </div>
+          </div>
           <div class="field mod-bc-field" style="${m.billing_cycle_enabled ? '' : 'display:none;'}"><label>Billing Reset Date (optional)</label><input id="mod-bdate" type="date" value="${esc(m.billing_reset_date || '')}" title="Explicit start date (YYYY-MM-DD) for counting this model's current cycle spend." /></div>
           <div class="field mod-bc-field" style="${m.billing_cycle_enabled ? '' : 'display:none;'}"><label>Billing Cycle Day (1–31)</label><input id="mod-bday" type="number" min="0" max="31" value="${m.billing_cycle_day ?? 1}" title="Day of the month when this model's spend counter resets (1 = 1st of each month)." /></div>
           <div class="space-between" style="grid-column:1 / -1;gap:12px;flex-wrap:wrap;">
@@ -1493,6 +1513,7 @@ export class RouteLLMApp {
             </div>
           </div>
         </form>`;
+        };
         return `${em && em._isNew ? `<div class="card mb"><div class="card-title"><span>Add Endpoint Model</span></div>${buildModForm(em)}</div>` : ''}
       <div class="card mb">
         <div class="table-wrap"><table>
@@ -1505,7 +1526,7 @@ export class RouteLLMApp {
             return `<tr>
               <td><strong>${esc(m.id)}</strong></td><td>${esc(m.endpoint_id)}</td><td>${esc(m.upstream_model)}</td>
               <td>${(m.context_window || 0).toLocaleString()}</td><td>${(m.max_output_tokens || 0).toLocaleString()}</td>
-              <td>$${(m.price_in_per_mtok ?? 0).toFixed(2)} / $${(m.price_out_per_mtok ?? 0).toFixed(2)}</td>
+              <td>${(m.track_costs ?? (Number(m.price_in_per_mtok || 0) > 0 || Number(m.price_out_per_mtok || 0) > 0 || Boolean(m.openrouter_model))) ? `$${Number(m.price_in_per_mtok ?? 0).toFixed(2)} / $${Number(m.price_out_per_mtok ?? 0).toFixed(2)}${m.openrouter_model ? ` <span class="pill" title="Synced from OpenRouter: ${esc(m.openrouter_model)}">OR</span>` : ''}` : '—'}</td>
               <td>${billingLbl}</td>
               <td>${esc(caps || '—')}</td>
               ${isAdmin ? `<td><div class="row"><button class="btn sm" data-edit-mod="${esc(m.id)}">Edit</button> <button class="btn sm danger" data-del-mod="${esc(m.id)}">Delete</button></div></td>` : ''}
@@ -2132,6 +2153,7 @@ export class RouteLLMApp {
             <label><input id="nc-vram" type="checkbox" ${this.editingNotif.on_vram_block ? 'checked' : ''} /> VRAM Block</label>
             <label><input id="nc-ep-down" type="checkbox" ${this.editingNotif.on_endpoint_down ? 'checked' : ''} /> Endpoint Down</label>
             <label><input id="nc-ep-up" type="checkbox" ${this.editingNotif.on_endpoint_up ? 'checked' : ''} /> Endpoint Up</label>
+            <label title="Send a notification with previous and new $/1M rates whenever a model's price changes (OpenRouter sync or manual edit)."><input id="nc-price" type="checkbox" ${this.editingNotif.on_price_change ? 'checked' : ''} /> Price Change</label>
             <button class="btn primary sm" type="submit">Save Notification</button>
           </div>
         </form>` : ''}
@@ -2143,6 +2165,7 @@ export class RouteLLMApp {
             if (ch.on_endpoint_up) evs.push('up');
             if (ch.on_circuit_open) evs.push('circuit');
             if (ch.on_vram_block) evs.push('vram');
+            if (ch.on_price_change) evs.push('price');
             if (ch.on_gpu_temp_c > 0) evs.push(`${ch.on_gpu_temp_c}°C`);
             return `<tr>
               <td><strong>${esc(ch.name)}</strong><div class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;">${esc(ch.url)}</div></td>
@@ -3373,7 +3396,7 @@ export class RouteLLMApp {
       void this.render();
     });
     this.root.querySelector('#nt-add-btn')?.addEventListener('click', () => {
-      this.editingNotif = { id: '', name: '', provider: 'discord', enabled: true, url: '', token: '', targets: '', room_id: '', on_circuit_open: true, on_vram_block: false, on_endpoint_down: true, on_endpoint_up: true, on_gpu_temp_c: 0 };
+      this.editingNotif = { id: '', name: '', provider: 'discord', enabled: true, url: '', token: '', targets: '', room_id: '', on_circuit_open: true, on_vram_block: false, on_endpoint_down: true, on_endpoint_up: true, on_price_change: false, on_gpu_temp_c: 0 };
       void this.render();
     });
     this.root.querySelector('#nc-cancel')?.addEventListener('click', () => { this.editingNotif = null; void this.render(); });
@@ -3397,6 +3420,7 @@ export class RouteLLMApp {
         on_vram_block: (this.root.querySelector('#nc-vram') as HTMLInputElement).checked,
         on_endpoint_down: (this.root.querySelector('#nc-ep-down') as HTMLInputElement).checked,
         on_endpoint_up: (this.root.querySelector('#nc-ep-up') as HTMLInputElement).checked,
+        on_price_change: (this.root.querySelector('#nc-price') as HTMLInputElement).checked,
       };
       const idx = chs.findIndex((x) => x.id === id);
       if (idx >= 0) chs[idx] = entry; else chs.push(entry);
@@ -3988,6 +4012,40 @@ export class RouteLLMApp {
       } catch (err: any) { this.notify(err.message, true); }
       void this.render();
     }));
+    this.root.querySelector('#mod-track-costs')?.addEventListener('change', (e) => {
+      const show = (e.target as HTMLInputElement).checked;
+      this.root.querySelectorAll('.mod-cost-field').forEach((el) => { (el as HTMLElement).style.display = show ? '' : 'none'; });
+    });
+    this.root.querySelector('#mod-or-fetch-btn')?.addEventListener('click', async () => {
+      const inp = this.root.querySelector('#mod-or-model') as HTMLInputElement | null;
+      const raw = (inp?.value || '').trim();
+      if (!raw) { this.notify('Enter an OpenRouter model ID or URL first.', true); void this.render(); return; }
+      const btn = this.root.querySelector('#mod-or-fetch-btn') as HTMLButtonElement | null;
+      if (btn) { btn.disabled = true; btn.textContent = 'Fetching…'; }
+      try {
+        const res = await api('/api/v1/models/openrouter-sync', {
+          method: 'POST',
+          body: JSON.stringify({ openrouter_model: raw }),
+        });
+        if (inp) inp.value = res.openrouter_model || raw;
+        const pin = this.root.querySelector('#mod-pin') as HTMLInputElement | null;
+        const pout = this.root.querySelector('#mod-pout') as HTMLInputElement | null;
+        if (pin) pin.value = Number(res.price_in_per_mtok || 0).toFixed(4);
+        if (pout) pout.value = Number(res.price_out_per_mtok || 0).toFixed(4);
+        if (this.editingModel) {
+          this.editingModel.openrouter_model = res.openrouter_model || raw;
+          this.editingModel.price_in_per_mtok = Number(res.price_in_per_mtok || 0);
+          this.editingModel.price_out_per_mtok = Number(res.price_out_per_mtok || 0);
+          this.editingModel.openrouter_last_synced_at = res.synced_at || new Date().toISOString();
+          this.editingModel.openrouter_last_error = '';
+        }
+        this.notify(`Fetched OpenRouter pricing for ${res.openrouter_model}: $${Number(res.price_in_per_mtok || 0).toFixed(4)} / $${Number(res.price_out_per_mtok || 0).toFixed(4)} per 1M.`);
+      } catch (err: any) {
+        this.notify(err.message || 'OpenRouter fetch failed', true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Fetch'; }
+      }
+    });
     this.root.querySelector('#mod-bc-en')?.addEventListener('change', (e) => {
       const show = (e.target as HTMLInputElement).checked;
       this.root.querySelectorAll('.mod-bc-field').forEach((el) => { (el as HTMLElement).style.display = show ? '' : 'none'; });
@@ -4006,8 +4064,23 @@ export class RouteLLMApp {
           const v = (this.root.querySelector('#mod-out') as HTMLInputElement).value.trim();
           return v === '' ? 0 : Math.max(0, Number(v) || 0);
         })(),
-        price_in_per_mtok: Number((this.root.querySelector('#mod-pin') as HTMLInputElement).value) || 0,
-        price_out_per_mtok: Number((this.root.querySelector('#mod-pout') as HTMLInputElement).value) || 0,
+        track_costs: Boolean((this.root.querySelector('#mod-track-costs') as HTMLInputElement | null)?.checked),
+        openrouter_model: (() => {
+          const tc = Boolean((this.root.querySelector('#mod-track-costs') as HTMLInputElement | null)?.checked);
+          if (!tc) return '';
+          return (this.root.querySelector('#mod-or-model') as HTMLInputElement | null)?.value.trim() || '';
+        })(),
+        openrouter_refresh_hours: Math.max(1, Math.min(720, Number((this.root.querySelector('#mod-or-hours') as HTMLInputElement | null)?.value) || 24)),
+        price_in_per_mtok: (() => {
+          const tc = Boolean((this.root.querySelector('#mod-track-costs') as HTMLInputElement | null)?.checked);
+          if (!tc) return 0;
+          return Number((this.root.querySelector('#mod-pin') as HTMLInputElement).value) || 0;
+        })(),
+        price_out_per_mtok: (() => {
+          const tc = Boolean((this.root.querySelector('#mod-track-costs') as HTMLInputElement | null)?.checked);
+          if (!tc) return 0;
+          return Number((this.root.querySelector('#mod-pout') as HTMLInputElement).value) || 0;
+        })(),
         billing_cycle_enabled: !!(this.root.querySelector('#mod-bc-en') as HTMLInputElement | null)?.checked,
         billing_reset_date: (this.root.querySelector('#mod-bdate') as HTMLInputElement)?.value.trim() || '',
         billing_cycle_day: Math.min(31, Math.max(0, Number((this.root.querySelector('#mod-bday') as HTMLInputElement)?.value) || 0)),
@@ -4022,6 +4095,22 @@ export class RouteLLMApp {
       snap.models = snap.models || [];
       const idx = snap.models.findIndex((x: any) => x.id === (this.origEditID || item.id));
       let rename: any = undefined;
+      if (item.track_costs) {
+        const prev = idx >= 0 ? snap.models[idx] : null;
+        const hist: any[] = Array.isArray(prev?.price_history) ? [...prev.price_history] : [];
+        const priceChanged = !prev || hist.length === 0 || Number(prev.price_in_per_mtok || 0) !== item.price_in_per_mtok || Number(prev.price_out_per_mtok || 0) !== item.price_out_per_mtok;
+        if (priceChanged) {
+          hist.push({
+            date: new Date().toISOString(),
+            price_in_per_mtok: item.price_in_per_mtok,
+            price_out_per_mtok: item.price_out_per_mtok,
+            source: item.openrouter_model ? 'openrouter' : 'manual',
+          });
+          item.price_history = hist.slice(-200);
+        } else {
+          item.price_history = hist;
+        }
+      }
       if (idx >= 0) {
         if (this.origEditID && this.origEditID !== item.id) {
           rename = { kind: 'model', old_key: this.origEditID, new_key: item.id };

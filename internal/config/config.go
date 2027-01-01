@@ -141,6 +141,7 @@ type NotificationChannel struct {
 	OnVRAMBlock    bool    `json:"on_vram_block" yaml:"on_vram_block"`
 	OnEndpointDown bool    `json:"on_endpoint_down" yaml:"on_endpoint_down"`
 	OnEndpointUp   bool    `json:"on_endpoint_up" yaml:"on_endpoint_up"`
+	OnPriceChange  bool    `json:"on_price_change" yaml:"on_price_change"`
 	OnGPUTempC     float64 `json:"on_gpu_temp_c" yaml:"on_gpu_temp_c"`
 }
 
@@ -249,6 +250,13 @@ type Capabilities struct {
 	StructuredOutput bool `json:"structured_output" yaml:"structured_output"`
 }
 
+type ModelPriceEvent struct {
+	Date            string  `json:"date" yaml:"date"`
+	PriceInPerMTok  float64 `json:"price_in_per_mtok" yaml:"price_in_per_mtok"`
+	PriceOutPerMTok float64 `json:"price_out_per_mtok" yaml:"price_out_per_mtok"`
+	Source          string  `json:"source,omitempty" yaml:"source,omitempty"`
+}
+
 type RealModel struct {
 	ID                string         `json:"id" yaml:"id"`
 	EndpointID        string         `json:"endpoint_id" yaml:"endpoint_id"`
@@ -259,9 +267,15 @@ type RealModel struct {
 	MaxOutputTokens   int            `json:"max_output_tokens" yaml:"max_output_tokens"`
 	Capabilities      Capabilities   `json:"capabilities" yaml:"capabilities"`
 	Defaults          map[string]any `json:"defaults,omitempty" yaml:"defaults,omitempty"`
-	PriceInPerMTok      float64        `json:"price_in_per_mtok,omitempty" yaml:"price_in_per_mtok,omitempty"`
-	PriceOutPerMTok     float64        `json:"price_out_per_mtok,omitempty" yaml:"price_out_per_mtok,omitempty"`
-	BillingCycleEnabled bool           `json:"billing_cycle_enabled,omitempty" yaml:"billing_cycle_enabled,omitempty"` // optional; for cloud models with billing resets
+	TrackCosts             bool           `json:"track_costs,omitempty" yaml:"track_costs,omitempty"`
+	PriceInPerMTok         float64        `json:"price_in_per_mtok,omitempty" yaml:"price_in_per_mtok,omitempty"`
+	PriceOutPerMTok        float64        `json:"price_out_per_mtok,omitempty" yaml:"price_out_per_mtok,omitempty"`
+	OpenRouterModel        string         `json:"openrouter_model,omitempty" yaml:"openrouter_model,omitempty"`
+	OpenRouterRefreshHours int            `json:"openrouter_refresh_hours,omitempty" yaml:"openrouter_refresh_hours,omitempty"`
+	OpenRouterLastSyncedAt string         `json:"openrouter_last_synced_at,omitempty" yaml:"openrouter_last_synced_at,omitempty"`
+	OpenRouterLastError    string            `json:"openrouter_last_error,omitempty" yaml:"openrouter_last_error,omitempty"`
+	PriceHistory           []ModelPriceEvent `json:"price_history,omitempty" yaml:"price_history,omitempty"`
+	BillingCycleEnabled    bool           `json:"billing_cycle_enabled,omitempty" yaml:"billing_cycle_enabled,omitempty"` // optional; for cloud models with billing resets
 	BillingCycleDay     int            `json:"billing_cycle_day,omitempty" yaml:"billing_cycle_day,omitempty"`         // 1-31 day of month (0 = 1st)
 	BillingResetDate    string         `json:"billing_reset_date,omitempty" yaml:"billing_reset_date,omitempty"`       // optional YYYY-MM-DD explicit reset date
 	LastVerifiedAt    string         `json:"last_verified_at,omitempty" yaml:"last_verified_at,omitempty"`
@@ -596,6 +610,31 @@ func (s *Snapshot) PublicModelNames() []string {
 		}
 	}
 	return out
+}
+
+// NormalizeOpenRouterModel extracts the OpenRouter model slug (e.g. "qwen/qwen4-35b-a3b")
+// from either a bare slug or a full https://openrouter.ai/... URL.
+func NormalizeOpenRouterModel(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	lower := strings.ToLower(s)
+	for _, prefix := range []string{"https://openrouter.ai/", "http://openrouter.ai/", "openrouter.ai/"} {
+		if strings.HasPrefix(lower, prefix) {
+			s = s[len(prefix):]
+			lower = strings.ToLower(s)
+			break
+		}
+	}
+	s = strings.Trim(s, "/")
+	if strings.HasPrefix(strings.ToLower(s), "models/") {
+		s = s[len("models/"):]
+	}
+	return strings.Trim(s, "/")
 }
 
 // JoinEndpointURL joins an endpoint base URL with a relative path safely,

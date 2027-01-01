@@ -156,6 +156,7 @@ func (s *Server) StartBackgroundJobs(ctx context.Context) {
 	}
 	log.Printf("[startup] starting background jobs (version=%s, policy_v=%d)", s.version, s.snap.Load().Version)
 	s.startEndpointHealthLoop(ctx)
+	s.startOpenRouterPricingLoop(ctx)
 	// Run historic rollups asynchronously so HTTP listening is never blocked.
 	go func() {
 		snap := s.snap.Load()
@@ -483,6 +484,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/endpoints/health", s.requireSession(false, s.handleEndpointsHealth))
 	s.mux.HandleFunc("POST /api/v1/endpoints/health/check", s.requireSession(true, s.handleEndpointsHealthCheckNow))
 	s.mux.HandleFunc("GET /api/v1/endpoints/{id}/models", s.requireSession(true, s.handleDiscoverModels))
+	s.mux.HandleFunc("POST /api/v1/models/openrouter-sync", s.requireSession(true, s.handleOpenRouterSync))
 	s.mux.HandleFunc("POST /api/v1/endpoints/{id}/unload", s.requireSession(true, s.handleUnloadEndpoint))
 	s.mux.HandleFunc("GET /api/v1/audit", s.requireSession(false, s.handleListAudit))
 	s.mux.HandleFunc("GET /api/v1/backups", s.requireSession(true, s.handleListBackups))
@@ -1540,6 +1542,32 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request, sess st
 	s.adm.Reconfigure(saved.Groups)
 	s.tel.UpdateConfig(saved.Telemetry)
 	s.store.AddAudit(sess.Username, "config.update", "config", strconv.FormatInt(saved.Version, 10), "Updated config snapshot: "+body.Note, nil)
+	if len(saved.Notifications.Channels) > 0 {
+		prevModels := map[string]config.RealModel{}
+		for _, pm := range prevSnap.Models {
+			prevModels[pm.ID] = pm
+		}
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		for _, nm := range saved.Models {
+			pm, ok := prevModels[nm.ID]
+			if !ok {
+				continue
+			}
+			if pm.PriceInPerMTok != nm.PriceInPerMTok || pm.PriceOutPerMTok != nm.PriceOutPerMTok {
+				label := nm.DisplayName
+				if label == "" {
+					label = nm.UpstreamModel
+				}
+				if label == "" {
+					label = nm.ID
+				}
+				title := fmt.Sprintf("routeLLM Price Change: %s", label)
+				msg := fmt.Sprintf("Model %s (%s) pricing updated by %s:\nPrevious: $%.4f / $%.4f per 1M\nNew: $%.4f / $%.4f per 1M",
+					label, nm.ID, sess.Username, pm.PriceInPerMTok, pm.PriceOutPerMTok, nm.PriceInPerMTok, nm.PriceOutPerMTok)
+				go s.notifier.SendEvent(saved.Notifications, "price_change", "price:"+nm.ID+":"+nowStr, title, msg, false, 0)
+			}
+		}
+	}
 	if saved.Storage.RequestRetentionHours > 0 && saved.Storage.RequestRetentionHours != prevSnap.Storage.RequestRetentionHours {
 		go func(hrs int) {
 			if n, err := s.store.PruneRequestsByHours(hrs); err == nil {
